@@ -1,3 +1,4 @@
+import { driveLink } from '../lib/format';
 import {
   AlertTriangle,
   Check,
@@ -313,11 +314,9 @@ export function AccessPanel({
                           <FileKey2 size={14} />
                           <span>{file.name}</span>
                         </div>
-                        {file.webViewLink ? (
-                          <a href={file.webViewLink} target="_blank" rel="noreferrer">
-                            Mở Drive <ExternalLink size={12} />
-                          </a>
-                        ) : null}
+                        <a href={driveLink(file)} target="_blank" rel="noreferrer">
+                          Mở Drive <ExternalLink size={12} />
+                        </a>
                       </div>
                     ))}
                     {ownershipMatches.length > 8 ? (

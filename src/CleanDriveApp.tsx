@@ -20,6 +20,7 @@ import { DriveSyncState } from './components/DriveSyncState';
 import { DriveConnectState } from './components/DriveConnectState';
 import { DriveFastBoot } from './components/DriveFastBoot';
 import { StorageSummary } from './components/StorageSummary';
+import { ScanProgress } from './components/ScanProgress';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FileTable } from './components/FileTable';
 import {
@@ -40,6 +41,8 @@ import { clearFastDriveSummary, loadFastDriveSummary, saveFastDriveSummary } fro
 import { formatBytes } from './lib/format';
 import {
   emptyTrash,
+  type DriveAccount,
+  type DriveSyncResult,
   listFilePermissions,
   moveFilesToTrash,
   removeFilePermission,
@@ -59,6 +62,7 @@ import type {
   DrivePermission,
   DriveSnapshot,
   ProjectMetadataInput,
+  StorageQuota,
   ProjectStorageEntry,
 } from './types';
 
@@ -131,6 +135,34 @@ function toBytes(value?: string): bigint {
   return BigInt(value || '0');
 }
 
+/** Quota after Google has permanently deleted everything in the trash. */
+function emptiedQuota(quota: StorageQuota): StorageQuota {
+  const trash = toBytes(quota.usageInDriveTrash);
+  const minus = (value?: string) => {
+    if (value === undefined) return undefined;
+    const bytes = toBytes(value);
+    return (bytes > trash ? bytes - trash : 0n).toString();
+  };
+  return { ...quota, usage: minus(quota.usage), usageInDrive: minus(quota.usageInDrive), usageInDriveTrash: '0' };
+}
+
+function describeSync(result: DriveSyncResult): string {
+  const seconds = Math.max(1, Math.round(result.stats.durationMs / 1000)).toLocaleString('vi-VN');
+  const calls = `${result.stats.requests.toLocaleString('vi-VN')} lượt gọi Drive`;
+  return result.mode === 'incremental'
+    ? `${result.changesApplied.toLocaleString('vi-VN')} thay đổi được áp dụng trong ${seconds} giây (${calls}).`
+    : `${result.snapshot.files.length.toLocaleString('vi-VN')} file được index trong ${seconds} giây (${calls}).`;
+}
+
+/** Ask the browser not to evict the metadata cache (mobile browsers clear it under pressure). */
+function requestPersistentStorage() {
+  try {
+    void navigator.storage?.persist?.().catch(() => undefined);
+  } catch {
+    // Not supported: the cache simply stays best-effort.
+  }
+}
+
 function sumBytes(files: DriveFile[]): bigint {
   return files.reduce((sum, file) => sum + toBytes(file.quotaBytesUsed || file.size), 0n);
 }
@@ -180,6 +212,9 @@ export function CleanDriveApp() {
   const [notice, setNotice] = useState<string>();
   const [showEmptyTrash, setShowEmptyTrash] = useState(false);
   const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
+  // Quota and account from the first API call of an initial scan, shown while files are still listed.
+  const [scanAccount, setScanAccount] = useState<DriveAccount>();
+  const scanAccountRef = useRef<DriveAccount | undefined>(undefined);
   const [lastTrashBatch, setLastTrashBatch] = useState<DriveFile[]>([]);
   const [isRestoring, setIsRestoring] = useState(false);
   const [accessAudits, setAccessAudits] = useState<Record<string, AccessAuditResult>>({});
@@ -359,10 +394,11 @@ export function CleanDriveApp() {
   );
 
   const hasDriveData = Boolean(snapshot.email);
+  // Classification yields one entry per file, so an empty result for a non-empty Drive means
+  // "not classified yet" (deferred render or worker still running), never "nothing to clean".
   const isPreparingDerivedData = hasDriveData
     && snapshot.files.length > 0
-    && classifiedFiles.length === 0
-    && classificationPending;
+    && classifiedFiles.length === 0;
   const isBootRestoring = bootState === 'restoring';
   const isInitialSync = scanState === 'scanning' && !hasDriveData;
   const cleanupBlocked = !hasDriveData || isBootRestoring || scanState === 'scanning' || snapshot.incompleteSearch || isCached;
@@ -406,10 +442,13 @@ export function CleanDriveApp() {
   const activeProjectBytes = projectStorage.projects
     .filter((entry) => entry.tagged && entry.status === 'active')
     .reduce((sum, entry) => sum + entry.bytes, 0n);
-  const trashUsage = toBytes(snapshot.quota.usageInDriveTrash);
-  const canEmptyTrash = hasDriveData
+  const previewingScan = !hasDriveData && Boolean(scanAccount);
+  const activeQuota = hasDriveData ? snapshot.quota : scanAccount?.quota ?? {};
+  const trashUsage = toBytes(activeQuota.usageInDriveTrash);
+  // Emptying the trash needs no file index, so it is offered while the first scan runs.
+  const canEmptyTrash = (hasDriveData || previewingScan)
     && !isBootRestoring
-    && scanState !== 'scanning'
+    && (scanState !== 'scanning' || previewingScan)
     && autoReconnectState !== 'running'
     && !isCleaning
     && !isRestoring
@@ -474,39 +513,54 @@ export function CleanDriveApp() {
     setCleanFailedCount(0);
     setLastTrashBatch([]);
     setAccessAudits({});
+    const showAccountEarly = (account: DriveAccount) => {
+      scanAccountRef.current = account;
+      setScanAccount(account);
+    };
     try {
-      const result = await syncGoogleDrive(hasDriveData ? snapshot : undefined, setScanCount);
-      setSnapshot(result.snapshot);
+      const result = await syncGoogleDrive(
+        hasDriveData ? snapshot : undefined,
+        setScanCount,
+        'interactive',
+        hasDriveData ? undefined : showAccountEarly,
+      );
+      // The trash may have been emptied while the list was loading; keep that quota.
+      const nextSnapshot = scanAccountRef.current
+        ? { ...result.snapshot, quota: scanAccountRef.current.quota }
+        : result.snapshot;
+      scanAccountRef.current = undefined;
+      setScanAccount(undefined);
+      setSnapshot(nextSnapshot);
       setIsCached(false);
       setAutoReconnectState('connected');
       setScanState('idle');
       setSyncSummary(
         result.mode === 'incremental'
           ? `Đồng bộ nhanh · ${result.changesApplied.toLocaleString('vi-VN')} thay đổi`
-          : `Quét toàn bộ · ${result.snapshot.files.length.toLocaleString('vi-VN')} file`
+          : `Quét toàn bộ · ${result.snapshot.files.length.toLocaleString('vi-VN')} file · ${Math.max(1, Math.round(result.stats.durationMs / 1000))} giây`
       );
       recordActivity({
         type: 'sync',
         title: result.mode === 'incremental' ? 'Đồng bộ thay đổi Drive' : 'Quét toàn bộ Drive',
-        detail: result.mode === 'incremental'
-          ? `${result.changesApplied.toLocaleString('vi-VN')} thay đổi được áp dụng vào metadata index.`
-          : `${result.snapshot.files.length.toLocaleString('vi-VN')} file được index lại.`,
+        detail: describeSync(result),
         count: result.mode === 'incremental' ? result.changesApplied : result.snapshot.files.length,
       });
       if (result.mode === 'incremental' && result.indexPatch) {
         patchDriveIndex(
-          result.snapshot,
+          nextSnapshot,
           result.indexPatch.upsertFiles,
           result.indexPatch.removedIds,
         ).catch(() => undefined);
       } else {
-        saveDriveIndex(result.snapshot).catch(() => undefined);
+        saveDriveIndex(nextSnapshot).then(requestPersistentStorage).catch(() => undefined);
       }
 
       if (result.snapshot.incompleteSearch) {
         setMessage('Google báo kết quả quét chưa đầy đủ. Clean đã khóa thao tác dọn; hãy quét lại trước khi thay đổi file.');
       }
     } catch (error) {
+      scanAccountRef.current = undefined;
+      setScanAccount(undefined);
       setScanState('error');
       setMessage(error instanceof Error ? error.message : 'Không thể kết nối Google Drive.');
     }
@@ -533,10 +587,11 @@ export function CleanDriveApp() {
       recordActivity({
         type: 'sync',
         title: 'Full re-index Google Drive',
-        detail: `${result.snapshot.files.length.toLocaleString('vi-VN')} file được index lại từ đầu.`,
+        detail: describeSync(result),
         count: result.snapshot.files.length,
       });
       await saveDriveIndex(result.snapshot);
+      requestPersistentStorage();
       setShowSettings(false);
     } catch (error) {
       setScanState('error');
@@ -698,24 +753,23 @@ export function CleanDriveApp() {
     setMessage(undefined);
     setNotice(undefined);
 
+    const startedDuringScan = previewingScan;
+
     try {
       await emptyTrash();
-      const minus = (value?: string) => {
-        if (value === undefined) return undefined;
-        const bytes = toBytes(value);
-        return (bytes > trash ? bytes - trash : 0n).toString();
-      };
-      const nextSnapshot: DriveSnapshot = {
-        ...snapshot,
-        quota: {
-          ...snapshot.quota,
-          usage: minus(snapshot.quota.usage),
-          usageInDrive: minus(snapshot.quota.usageInDrive),
-          usageInDriveTrash: '0',
-        },
-      };
-      setSnapshot(nextSnapshot);
-      patchDriveIndex(nextSnapshot, [], []).catch(() => undefined);
+      if (!startedDuringScan) {
+        const nextSnapshot: DriveSnapshot = { ...snapshot, quota: emptiedQuota(snapshot.quota) };
+        setSnapshot(nextSnapshot);
+        patchDriveIndex(nextSnapshot, [], []).catch(() => undefined);
+      } else if (scanAccountRef.current) {
+        // The scan is still listing files; it picks this quota up when it finishes.
+        const next = { ...scanAccountRef.current, quota: emptiedQuota(scanAccountRef.current.quota) };
+        scanAccountRef.current = next;
+        setScanAccount(next);
+      } else {
+        // The scan finished while Google was emptying the trash.
+        setSnapshot((current) => ({ ...current, quota: emptiedQuota(current.quota) }));
+      }
       // Nothing left in the trash to restore from.
       setLastTrashBatch([]);
       setLastProjectTrash(undefined);
@@ -1075,6 +1129,16 @@ export function CleanDriveApp() {
 
         {isBootRestoring && fastSummary ? (
           <DriveFastBoot summary={fastSummary} />
+        ) : isInitialSync && scanAccount ? (
+          <>
+            <StorageSummary
+              quota={scanAccount.quota}
+              canEmptyTrash={canEmptyTrash}
+              isEmptyingTrash={isEmptyingTrash}
+              onEmptyTrash={() => setShowEmptyTrash(true)}
+            />
+            <ScanProgress count={scanCount} hasTrash={trashUsage > 0n} />
+          </>
         ) : isBootRestoring || isInitialSync ? (
           <DriveSyncState mode={isBootRestoring ? 'restoring' : 'scanning'} count={scanCount} />
         ) : !hasDriveData ? (
@@ -1084,13 +1148,21 @@ export function CleanDriveApp() {
             onConnect={() => { void handleScan(); }}
           />
         ) : isPreparingDerivedData ? (
-          <div className="derive-loading" aria-live="polite">
-            <span className="derive-loading__spinner" />
-            <div>
-              <strong>Đang chuẩn bị dữ liệu Drive…</strong>
-              <span>Ưu tiên hiển thị giao diện trước, phân loại file chạy sau.</span>
+          <>
+            <StorageSummary
+              quota={snapshot.quota}
+              canEmptyTrash={canEmptyTrash}
+              isEmptyingTrash={isEmptyingTrash}
+              onEmptyTrash={() => setShowEmptyTrash(true)}
+            />
+            <div className="derive-loading" aria-live="polite">
+              <span className="derive-loading__spinner" />
+              <div>
+                <strong>Đang phân loại {snapshot.files.length.toLocaleString('vi-VN')} file…</strong>
+                <span>Tìm bản trùng, file lớn và file lâu không mở.</span>
+              </div>
             </div>
-          </div>
+          </>
         ) : mode === 'cleanup' ? (
           <>
             <StorageSummary
@@ -1278,7 +1350,7 @@ export function CleanDriveApp() {
         <Suspense fallback={null}>
           <EmptyTrashDialog
             bytes={trashUsage}
-            email={snapshot.email}
+            email={snapshot.email ?? scanAccount?.email}
             isWorking={isEmptyingTrash}
             onCancel={() => setShowEmptyTrash(false)}
             onConfirm={handleConfirmedEmptyTrash}

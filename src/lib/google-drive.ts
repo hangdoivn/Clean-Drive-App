@@ -1,5 +1,6 @@
 import type { DriveFile, DrivePermission, DriveSnapshot, StorageQuota } from '../types';
 import { applyDriveChangesToMap } from './drive-changes';
+import { scanByCreatedTime, type ScanPage } from './partitioned-scan';
 
 const READ_SCOPE = 'https://www.googleapis.com/auth/drive.metadata.readonly';
 const WRITE_SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -127,19 +128,28 @@ async function driveFetch<T>(path: string, token: string, init?: RequestInit): P
 const FILE_FIELDS = [
   'id', 'name', 'mimeType', 'size', 'quotaBytesUsed', 'md5Checksum',
   'createdTime', 'modifiedTime', 'viewedByMeTime', 'parents', 'ownedByMe',
-  'starred', 'trashed', 'capabilities/canTrash', 'webViewLink', 'appProperties',
-  'owners(displayName,emailAddress)', 'shared',
+  'starred', 'trashed', 'capabilities/canTrash', 'appProperties',
+  'owners(displayName,emailAddress)',
 ].join(',');
+// webViewLink is derived from the id instead (see driveLink) to keep each page smaller.
 
 type DriveAbout = {
   storageQuota?: StorageQuota;
   user?: { displayName?: string; emailAddress?: string };
 };
 
+export type DriveAccount = {
+  quota: StorageQuota;
+  email?: string;
+  displayName?: string;
+};
+
 export type DriveSyncResult = {
   snapshot: DriveSnapshot;
   mode: 'full' | 'incremental';
   changesApplied: number;
+  /** Drive API calls made and wall time, so slow syncs can be measured on real devices. */
+  stats: { requests: number; durationMs: number };
   indexPatch?: {
     upsertFiles: DriveFile[];
     removedIds: string[];
@@ -164,14 +174,15 @@ async function fullScan(
   about: DriveAbout,
   onProgress: (itemsFound: number) => void,
 ): Promise<DriveSyncResult> {
+  const started = Date.now();
+  // Taken before listing so the next incremental sync replays anything changed mid-scan.
   const startToken = await getStartPageToken(token);
-  const files: DriveFile[] = [];
-  let pageToken: string | undefined;
-  let incompleteSearch = false;
 
-  do {
+  const result = await scanByCreatedTime((query, pageToken) => {
     const params = new URLSearchParams({
-      q: 'trashed=false',
+      q: query,
+      // Required by the scanner: a sorted page tells it which part of a range is still unread.
+      orderBy: 'createdTime',
       spaces: 'drive',
       corpora: 'user',
       pageSize: '1000',
@@ -180,29 +191,19 @@ async function fullScan(
       fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
     });
     if (pageToken) params.set('pageToken', pageToken);
-
-    const page = await driveFetch<{
-      files?: DriveFile[];
-      nextPageToken?: string;
-      incompleteSearch?: boolean;
-    }>(`/files?${params.toString()}`, token);
-
-    files.push(...(page.files ?? []));
-    incompleteSearch ||= Boolean(page.incompleteSearch);
-    pageToken = page.nextPageToken;
-    onProgress(files.length);
-    if (pageToken) await new Promise((resolve) => window.setTimeout(resolve, 0));
-  } while (pageToken);
+    return withBackoff(() => driveFetch<ScanPage>(`/files?${params.toString()}`, token));
+  }, { onProgress });
 
   return {
     mode: 'full',
-    changesApplied: files.length,
+    changesApplied: result.files.length,
+    stats: { requests: result.requests + 2, durationMs: Date.now() - started },
     snapshot: {
-      files,
+      files: result.files,
       quota: about.storageQuota ?? {},
       displayName: about.user?.displayName,
       email: about.user?.emailAddress,
-      incompleteSearch,
+      incompleteSearch: result.incompleteSearch,
       changePageToken: startToken,
       lastSyncedAt: new Date().toISOString(),
     },
@@ -215,6 +216,8 @@ async function incrementalSync(
   cached: DriveSnapshot,
   onProgress: (itemsFound: number) => void,
 ): Promise<DriveSyncResult> {
+  const started = Date.now();
+  let requests = 1;
   const filesById = new Map(cached.files.map((file) => [file.id, file]));
   let pageToken = cached.changePageToken!;
   let newStartPageToken = pageToken;
@@ -238,6 +241,7 @@ async function incrementalSync(
       newStartPageToken?: string;
       changes?: { fileId?: string; removed?: boolean; file?: DriveFile }[];
     }>(`/changes?${params.toString()}`, token);
+    requests += 1;
 
     for (const change of page.changes ?? []) {
       const id = change.fileId || change.file?.id;
@@ -257,6 +261,7 @@ async function incrementalSync(
   return {
     mode: 'incremental',
     changesApplied: applied,
+    stats: { requests, durationMs: Date.now() - started },
     indexPatch: {
       upsertFiles: [...indexPatch.values()].filter((file): file is DriveFile => Boolean(file)),
       removedIds: [...indexPatch.entries()]
@@ -279,10 +284,13 @@ export async function syncGoogleDrive(
   cached: DriveSnapshot | undefined,
   onProgress: (itemsFound: number) => void,
   authMode: 'interactive' | 'silent' = 'interactive',
+  /** Called as soon as quota and account are known, long before the file listing finishes. */
+  onAccount?: (account: DriveAccount) => void,
 ): Promise<DriveSyncResult> {
   const token = await requestAccessToken(READ_SCOPE, cached?.email, authMode);
   const about = await getAbout(token);
   const email = about.user?.emailAddress;
+  onAccount?.({ quota: about.storageQuota ?? {}, email, displayName: about.user?.displayName });
 
   if (cached?.changePageToken && cached.email && email === cached.email) {
     try {

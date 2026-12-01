@@ -7,7 +7,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { formatBytes, formatDate } from '../lib/format';
+import { driveLink, formatBytes, formatDate } from '../lib/format';
 import type { CategoryId, ClassifiedFile, CleanupRules, FileKind } from '../types';
 import { FileIcon } from './FileIcon';
 
@@ -257,9 +257,7 @@ export function FileTable({
                             <strong>{file.name}</strong>
                             <span>
                               {file.project?.name || kindLabels[file.kind]}
-                              {file.webViewLink ? (
-                                <> · <a href={file.webViewLink} target="_blank" rel="noreferrer">Mở Drive <ExternalLink size={10} /></a></>
-                              ) : null}
+                              {' · '}<a href={driveLink(file)} target="_blank" rel="noreferrer">Mở Drive <ExternalLink size={10} /></a>
                             </span>
                           </div>
                         </div>
@@ -340,11 +338,9 @@ export function FileTable({
                     <strong>{file.name}</strong>
                     <span className="file-meta-line">
                       <small className="file-kind-chip">{kindLabels[file.kind]}</small>
-                      {file.webViewLink ? (
-                        <a href={file.webViewLink} target="_blank" rel="noreferrer">
-                          Mở Drive <ExternalLink size={11} />
-                        </a>
-                      ) : null}
+                      <a href={driveLink(file)} target="_blank" rel="noreferrer">
+                        Mở Drive <ExternalLink size={11} />
+                      </a>
                     </span>
                   </span>
                 </div>

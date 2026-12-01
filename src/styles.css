@@ -2243,6 +2243,14 @@ a.hub-card:hover {
 .project-undo-banner span { font-size: 0.8125rem; }
 .footer-note { max-width: 90ch; margin: 0 auto; padding-top: 24px; font-size: 0.75rem; line-height: 1.5; text-align: center; }
 
+.scan-progress { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; padding: 20px 22px; border: 1px solid rgba(224, 230, 239, 0.9); border-radius: 18px; background: var(--surface); }
+.scan-progress > svg { margin-top: 2px; color: var(--blue); }
+.scan-progress h2 { margin: 0 0 4px; color: #111827; font-size: 1.125rem; font-weight: 740; letter-spacing: -0.02em; }
+.scan-progress p { max-width: 72ch; margin: 0; color: var(--muted); font-size: 0.875rem; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.scan-progress__skeleton { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.scan-progress__skeleton i { height: 64px; border-radius: 12px; background: linear-gradient(90deg, #f1f4f8 0%, #f8fafc 50%, #f1f4f8 100%); background-size: 200% 100%; animation: scan-shimmer 1.4s ease-in-out infinite; }
+@keyframes scan-shimmer { to { background-position: -200% 0; } }
+
 .project-row { grid-template-columns: minmax(220px, 1fr) 110px 120px 480px; }
 .project-row__actions { flex-wrap: wrap; }
 .project-row__actions .project-edit,
@@ -2285,7 +2293,13 @@ a.hub-card:hover {
   .notice-banner, .message-banner { font-size: 0.8125rem; }
 }
 
+@media (max-width: 680px) {
+  .scan-progress { padding: 16px; }
+  .scan-progress__skeleton { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scan-progress__skeleton i:nth-child(n + 3) { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .cleanup-bar { animation: none; }
+  .cleanup-bar, .scan-progress__skeleton i { animation: none; }
   .storage-bar span, .cleanup-bar__progress span { transition: none; }
 }
