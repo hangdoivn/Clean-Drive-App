@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyFileKind,
   classifyFiles,
+  cleanupStatsByCategory,
   filterByCategory,
   isCleanupCandidate,
   storageByKind,
@@ -71,6 +72,20 @@ describe('classifyFiles', () => {
       { ...base, id: 'doc-2', mimeType: 'application/vnd.google-apps.document', md5Checksum: undefined },
     ];
     expect(filterByCategory(classifyFiles(nativeFiles), 'duplicate')).toHaveLength(0);
+  });
+
+  it('counts only cleanable files in each group, excluding duplicate keepers and protected files', () => {
+    const files = classifyFiles([
+      base,
+      { ...base, id: 'b', name: 'b.zip' },
+      { ...base, id: 'c', name: 'c.zip', md5Checksum: 'other', starred: true },
+    ]);
+    const stats = cleanupStatsByCategory(files);
+    // a/b are duplicates (one kept), c is starred: only one file can actually be cleaned.
+    expect(stats.overview).toEqual({ count: 1, bytes: 600000000n });
+    expect(stats.duplicate).toEqual({ count: 1, bytes: 600000000n });
+    expect(stats.large.count).toBe(1);
+    expect(stats.empty).toEqual({ count: 0, bytes: 0n });
   });
 
   it('protects starred and unowned files', () => {

@@ -1,22 +1,11 @@
 import type { DriveFile, DrivePermission, DriveSnapshot, StorageQuota } from '../types';
 import { applyDriveChangesToMap } from './drive-changes';
+import { scanByCreatedTime, type ScanPage } from './partitioned-scan';
+import { forgetToken, READ_SCOPE, requestAccessToken, WRITE_SCOPE } from './google-auth';
 
-const READ_SCOPE = 'https://www.googleapis.com/auth/drive.metadata.readonly';
-const WRITE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const API_ROOT = 'https://www.googleapis.com/drive/v3';
-const DEFAULT_GOOGLE_CLIENT_ID = '896234921104-0804kgr66honmum9b4n88ujs8njknc51.apps.googleusercontent.com';
 
-type TokenResponse = {
-  access_token?: string;
-  expires_in?: number;
-  error?: string;
-  error_description?: string;
-};
-
-type TokenClient = {
-  callback: (response: TokenResponse) => void;
-  requestAccessToken: (config?: { prompt?: string; scope?: string }) => void;
-};
+export { requestAccessToken } from './google-auth';
 
 class DriveApiError extends Error {
   constructor(
@@ -28,76 +17,25 @@ class DriveApiError extends Error {
   }
 }
 
-declare global {
-  interface Window {
-    google?: {
-      accounts: {
-        oauth2: {
-          initTokenClient: (config: {
-            client_id: string;
-            scope: string;
-            login_hint?: string;
-            callback: (response: TokenResponse) => void;
-          }) => TokenClient;
-        };
-      };
-    };
-  }
+function isUnauthorized(error: unknown): boolean {
+  return error instanceof DriveApiError && error.status === 401;
 }
 
-const tokenCache = new Map<string, { token: string; expiresAt: number }>();
-
-function getClientId(): string {
-  return (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || DEFAULT_GOOGLE_CLIENT_ID;
-}
-
-async function waitForGoogleIdentity(): Promise<NonNullable<Window['google']>> {
-  const started = Date.now();
-  while (!window.google?.accounts?.oauth2) {
-    if (Date.now() - started > 8000) throw new Error('Không tải được Google Identity Services.');
-    await new Promise((resolve) => window.setTimeout(resolve, 100));
-  }
-  return window.google;
-}
-
-export async function requestAccessToken(
+/** Runs a Drive call; if Google rejects the token (revoked/expired early), forgets it and retries once. */
+async function withToken<T>(
   scope: string,
+  run: (token: string) => Promise<T>,
   loginHint?: string,
   mode: 'interactive' | 'silent' = 'interactive',
-): Promise<string> {
-  const cached = tokenCache.get(scope);
-  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
-
-  const google = await waitForGoogleIdentity();
-  return new Promise((resolve, reject) => {
-    const timeoutId = window.setTimeout(() => {
-      reject(new Error(mode === 'silent'
-        ? 'Không thể khôi phục phiên Google tự động.'
-        : 'Phiên cấp quyền đã hết thời gian. Hãy thử kết nối lại.'));
-    }, mode === 'silent' ? 10_000 : 60_000);
-
-    const client = google.accounts.oauth2.initTokenClient({
-      client_id: getClientId(),
-      scope,
-      ...(loginHint ? { login_hint: loginHint } : {}),
-      callback: (response) => {
-        window.clearTimeout(timeoutId);
-        if (response.error || !response.access_token) {
-          reject(new Error(response.error_description || response.error || 'Không nhận được access token.'));
-          return;
-        }
-
-        const expiresIn = Math.max(60, response.expires_in ?? 3600);
-        tokenCache.set(scope, {
-          token: response.access_token,
-          expiresAt: Date.now() + expiresIn * 1000,
-        });
-        resolve(response.access_token);
-      },
-    });
-
-    client.requestAccessToken({ prompt: mode === 'silent' ? 'none' : '' });
-  });
+): Promise<T> {
+  const token = await requestAccessToken(scope, loginHint, mode);
+  try {
+    return await run(token);
+  } catch (error) {
+    if (!isUnauthorized(error)) throw error;
+    forgetToken(token);
+    return run(await requestAccessToken(scope, loginHint, mode));
+  }
 }
 
 async function driveFetch<T>(path: string, token: string, init?: RequestInit): Promise<T> {
@@ -127,19 +65,28 @@ async function driveFetch<T>(path: string, token: string, init?: RequestInit): P
 const FILE_FIELDS = [
   'id', 'name', 'mimeType', 'size', 'quotaBytesUsed', 'md5Checksum',
   'createdTime', 'modifiedTime', 'viewedByMeTime', 'parents', 'ownedByMe',
-  'starred', 'trashed', 'capabilities/canTrash', 'webViewLink', 'appProperties',
-  'owners(displayName,emailAddress)', 'shared',
+  'starred', 'trashed', 'capabilities/canTrash', 'appProperties',
+  'owners(displayName,emailAddress)',
 ].join(',');
+// webViewLink is derived from the id instead (see driveLink) to keep each page smaller.
 
 type DriveAbout = {
   storageQuota?: StorageQuota;
   user?: { displayName?: string; emailAddress?: string };
 };
 
+export type DriveAccount = {
+  quota: StorageQuota;
+  email?: string;
+  displayName?: string;
+};
+
 export type DriveSyncResult = {
   snapshot: DriveSnapshot;
   mode: 'full' | 'incremental';
   changesApplied: number;
+  /** Drive API calls made and wall time, so slow syncs can be measured on real devices. */
+  stats: { requests: number; durationMs: number };
   indexPatch?: {
     upsertFiles: DriveFile[];
     removedIds: string[];
@@ -164,14 +111,15 @@ async function fullScan(
   about: DriveAbout,
   onProgress: (itemsFound: number) => void,
 ): Promise<DriveSyncResult> {
+  const started = Date.now();
+  // Taken before listing so the next incremental sync replays anything changed mid-scan.
   const startToken = await getStartPageToken(token);
-  const files: DriveFile[] = [];
-  let pageToken: string | undefined;
-  let incompleteSearch = false;
 
-  do {
+  const result = await scanByCreatedTime((query, pageToken) => {
     const params = new URLSearchParams({
-      q: 'trashed=false',
+      q: query,
+      // Required by the scanner: a sorted page tells it which part of a range is still unread.
+      orderBy: 'createdTime',
       spaces: 'drive',
       corpora: 'user',
       pageSize: '1000',
@@ -180,29 +128,19 @@ async function fullScan(
       fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
     });
     if (pageToken) params.set('pageToken', pageToken);
-
-    const page = await driveFetch<{
-      files?: DriveFile[];
-      nextPageToken?: string;
-      incompleteSearch?: boolean;
-    }>(`/files?${params.toString()}`, token);
-
-    files.push(...(page.files ?? []));
-    incompleteSearch ||= Boolean(page.incompleteSearch);
-    pageToken = page.nextPageToken;
-    onProgress(files.length);
-    if (pageToken) await new Promise((resolve) => window.setTimeout(resolve, 0));
-  } while (pageToken);
+    return withBackoff(() => driveFetch<ScanPage>(`/files?${params.toString()}`, token));
+  }, { onProgress });
 
   return {
     mode: 'full',
-    changesApplied: files.length,
+    changesApplied: result.files.length,
+    stats: { requests: result.requests + 2, durationMs: Date.now() - started },
     snapshot: {
-      files,
+      files: result.files,
       quota: about.storageQuota ?? {},
       displayName: about.user?.displayName,
       email: about.user?.emailAddress,
-      incompleteSearch,
+      incompleteSearch: result.incompleteSearch,
       changePageToken: startToken,
       lastSyncedAt: new Date().toISOString(),
     },
@@ -215,6 +153,8 @@ async function incrementalSync(
   cached: DriveSnapshot,
   onProgress: (itemsFound: number) => void,
 ): Promise<DriveSyncResult> {
+  const started = Date.now();
+  let requests = 1;
   const filesById = new Map(cached.files.map((file) => [file.id, file]));
   let pageToken = cached.changePageToken!;
   let newStartPageToken = pageToken;
@@ -238,6 +178,7 @@ async function incrementalSync(
       newStartPageToken?: string;
       changes?: { fileId?: string; removed?: boolean; file?: DriveFile }[];
     }>(`/changes?${params.toString()}`, token);
+    requests += 1;
 
     for (const change of page.changes ?? []) {
       const id = change.fileId || change.file?.id;
@@ -257,6 +198,7 @@ async function incrementalSync(
   return {
     mode: 'incremental',
     changesApplied: applied,
+    stats: { requests, durationMs: Date.now() - started },
     indexPatch: {
       upsertFiles: [...indexPatch.values()].filter((file): file is DriveFile => Boolean(file)),
       removedIds: [...indexPatch.entries()]
@@ -279,10 +221,16 @@ export async function syncGoogleDrive(
   cached: DriveSnapshot | undefined,
   onProgress: (itemsFound: number) => void,
   authMode: 'interactive' | 'silent' = 'interactive',
+  /** Called as soon as quota and account are known, long before the file listing finishes. */
+  onAccount?: (account: DriveAccount) => void,
 ): Promise<DriveSyncResult> {
-  const token = await requestAccessToken(READ_SCOPE, cached?.email, authMode);
-  const about = await getAbout(token);
+  let token = '';
+  const about = await withToken(READ_SCOPE, (value) => {
+    token = value;
+    return getAbout(value);
+  }, cached?.email, authMode);
   const email = about.user?.emailAddress;
+  onAccount?.({ quota: about.storageQuota ?? {}, email, displayName: about.user?.displayName });
 
   if (cached?.changePageToken && cached.email && email === cached.email) {
     try {
@@ -337,7 +285,13 @@ async function setTrashState(
       }));
       succeeded.push(file.id);
     } catch (error) {
-      failed.push({ id: file.id, message: error instanceof Error ? error.message : 'Lỗi không xác định' });
+      if (isUnauthorized(error)) {
+        // The token died mid-batch: forget it so "thử lại" asks Google for a fresh one.
+        forgetToken(token);
+        failed.push({ id: file.id, message: 'Phiên Google đã hết hạn. Hãy thử lại.' });
+      } else {
+        failed.push({ id: file.id, message: error instanceof Error ? error.message : 'Lỗi không xác định' });
+      }
     }
     onProgress(succeeded.length + failed.length);
   }
@@ -359,21 +313,31 @@ export function restoreFilesFromTrash(
   return setTrashState(files, false, onProgress);
 }
 
+/**
+ * Permanently deletes every file in the signed-in user's Drive trash
+ * (files.emptyTrash). Irreversible: callers must confirm with the user first.
+ */
+export async function emptyTrash(): Promise<void> {
+  await withToken(WRITE_SCOPE, (token) => withBackoff(() => driveFetch<void>('/files/trash', token, { method: 'DELETE' })));
+}
 
 export async function updateProjectFolderMetadata(
   folderId: string,
   appProperties: Record<string, string>,
 ): Promise<void> {
-  const token = await requestAccessToken(WRITE_SCOPE);
-  await withBackoff(() => driveFetch(`/files/${encodeURIComponent(folderId)}?fields=id,appProperties`, token, {
-    method: 'PATCH',
-    body: JSON.stringify({ appProperties }),
-  }));
+  await withToken(WRITE_SCOPE, (token) => withBackoff(() => driveFetch(
+    `/files/${encodeURIComponent(folderId)}?fields=id,appProperties`,
+    token,
+    { method: 'PATCH', body: JSON.stringify({ appProperties }) },
+  )));
 }
 
 
-export async function listFilePermissions(fileId: string): Promise<DrivePermission[]> {
-  const token = await requestAccessToken(READ_SCOPE);
+export function listFilePermissions(fileId: string): Promise<DrivePermission[]> {
+  return withToken(READ_SCOPE, (token) => listPermissionsWith(fileId, token));
+}
+
+async function listPermissionsWith(fileId: string, token: string): Promise<DrivePermission[]> {
   const permissions: DrivePermission[] = [];
   let pageToken: string | undefined;
 
@@ -398,10 +362,9 @@ export async function listFilePermissions(fileId: string): Promise<DrivePermissi
 }
 
 export async function removeFilePermission(fileId: string, permissionId: string): Promise<void> {
-  const token = await requestAccessToken(WRITE_SCOPE);
-  await withBackoff(() => driveFetch<void>(
+  await withToken(WRITE_SCOPE, (token) => withBackoff(() => driveFetch<void>(
     `/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(permissionId)}?supportsAllDrives=true`,
     token,
     { method: 'DELETE' },
-  ));
+  )));
 }

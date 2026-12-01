@@ -1,35 +1,33 @@
 import {
   AlertCircle,
   ArrowRight,
+  CheckCircle2,
   Cloud,
-  Database,
   HardDrive,
-  Info,
   RefreshCw,
-  ScanSearch,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
   FolderKanban,
   WandSparkles,
   ShieldAlert,
   Clock3,
   Settings2,
+  X,
 } from 'lucide-react';
-import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { BrandMark } from './components/BrandMark';
 import { CategoryNav } from './components/CategoryNav';
-import { CleanupPanel } from './components/CleanupPanel';
+import { CleanupBar } from './components/CleanupBar';
 import { DriveSyncState } from './components/DriveSyncState';
 import { DriveConnectState } from './components/DriveConnectState';
 import { DriveFastBoot } from './components/DriveFastBoot';
-import { StorageHealthPanel } from './components/StorageHealthPanel';
+import { StorageSummary } from './components/StorageSummary';
+import { ScanProgress } from './components/ScanProgress';
+import { InstallHint } from './components/InstallHint';
+import { describeAuthError, forgetAllTokens, takeRedirectOutcome } from './lib/google-auth';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FileTable } from './components/FileTable';
-import { CleanupExplorer, type CleanupExplorerView } from './components/CleanupExplorer';
-import { StatCard } from './components/StatCard';
 import {
   DEFAULT_CLEANUP_RULES,
+  cleanupStatsByCategory,
   filterByCategory,
   isCleanupCandidate,
   storageByKind,
@@ -44,6 +42,9 @@ import { classifyFilesAsync } from './lib/classify-worker';
 import { clearFastDriveSummary, loadFastDriveSummary, saveFastDriveSummary } from './lib/fast-summary';
 import { formatBytes } from './lib/format';
 import {
+  emptyTrash,
+  type DriveAccount,
+  type DriveSyncResult,
   listFilePermissions,
   moveFilesToTrash,
   removeFilePermission,
@@ -62,8 +63,8 @@ import type {
   DriveFile,
   DrivePermission,
   DriveSnapshot,
-  FileKind,
   ProjectMetadataInput,
+  StorageQuota,
   ProjectStorageEntry,
 } from './types';
 
@@ -88,10 +89,16 @@ const SettingsDialog = lazy(() =>
 const ProjectTrashDialog = lazy(() =>
   import('./components/ProjectTrashDialog').then((module) => ({ default: module.ProjectTrashDialog })),
 );
+const EmptyTrashDialog = lazy(() =>
+  import('./components/EmptyTrashDialog').then((module) => ({ default: module.EmptyTrashDialog })),
+);
 
 function PanelLoading({ label }: { label: string }) {
   return <div className="panel-loading" aria-live="polite">{label}</div>;
 }
+
+// Read once when this module loads (after main.tsx finished a redirect sign-in, if any).
+const initialRedirectOutcome = takeRedirectOutcome();
 
 const RULES_STORAGE_KEY = 'hangdoi-clean-drive-rules-v1';
 const DUPLICATE_KEEPERS_KEY = 'hangdoi-clean-drive-duplicate-keepers-v1';
@@ -100,18 +107,6 @@ const EMPTY_SNAPSHOT: DriveSnapshot = {
   files: [],
   quota: {},
   incompleteSearch: false,
-};
-
-const kindLabels: Record<FileKind, string> = {
-  video: 'Video',
-  'photo-raw': 'Photo RAW',
-  image: 'Hình ảnh',
-  design: 'Design',
-  'editing-project': 'Project edit',
-  archive: 'Archive',
-  document: 'Tài liệu',
-  folder: 'Folder',
-  other: 'Khác',
 };
 
 function loadRules(): CleanupRules {
@@ -145,13 +140,59 @@ function toBytes(value?: string): bigint {
   return BigInt(value || '0');
 }
 
+/** Quota after Google has permanently deleted everything in the trash. */
+function emptiedQuota(quota: StorageQuota): StorageQuota {
+  const trash = toBytes(quota.usageInDriveTrash);
+  const minus = (value?: string) => {
+    if (value === undefined) return undefined;
+    const bytes = toBytes(value);
+    return (bytes > trash ? bytes - trash : 0n).toString();
+  };
+  return { ...quota, usage: minus(quota.usage), usageInDrive: minus(quota.usageInDrive), usageInDriveTrash: '0' };
+}
+
+function describeSync(result: DriveSyncResult): string {
+  const seconds = Math.max(1, Math.round(result.stats.durationMs / 1000)).toLocaleString('vi-VN');
+  const calls = `${result.stats.requests.toLocaleString('vi-VN')} lượt gọi Drive`;
+  return result.mode === 'incremental'
+    ? `${result.changesApplied.toLocaleString('vi-VN')} thay đổi được áp dụng trong ${seconds} giây (${calls}).`
+    : `${result.snapshot.files.length.toLocaleString('vi-VN')} file được index trong ${seconds} giây (${calls}).`;
+}
+
+/** Ask the browser not to evict the metadata cache (mobile browsers clear it under pressure). */
+function requestPersistentStorage() {
+  try {
+    void navigator.storage?.persist?.().catch(() => undefined);
+  } catch {
+    // Not supported: the cache simply stays best-effort.
+  }
+}
+
+function sumBytes(files: DriveFile[]): bigint {
+  return files.reduce((sum, file) => sum + toBytes(file.quotaBytesUsed || file.size), 0n);
+}
+
+/** Trashed files keep counting against quota; mirror that locally until Google's numbers catch up. */
+function withTrashDelta(snapshot: DriveSnapshot, delta: bigint): DriveSnapshot {
+  if (delta === 0n) return snapshot;
+  const trash = toBytes(snapshot.quota.usageInDriveTrash) + delta;
+  return { ...snapshot, quota: { ...snapshot.quota, usageInDriveTrash: (trash > 0n ? trash : 0n).toString() } };
+}
+
+/** Cleanable files first (largest first), locked ones after, so the list opens on actionable rows. */
+function byCleanableThenSize(a: ClassifiedFile, b: ClassifiedFile): number {
+  const aCan = isCleanupCandidate(a);
+  const bCan = isCleanupCandidate(b);
+  if (aCan !== bCan) return aCan ? -1 : 1;
+  return b.bytes > a.bytes ? 1 : b.bytes < a.bytes ? -1 : 0;
+}
+
 export function CleanDriveApp() {
   const [snapshot, setSnapshot] = useState<DriveSnapshot>(EMPTY_SNAPSHOT);
   const [mode, setMode] = useState<'cleanup' | 'projects' | 'access' | 'activity'>('cleanup');
   const [isSavingProject, setIsSavingProject] = useState(false);
   const [projectFilterId, setProjectFilterId] = useState<string>();
   const [folderFilterId, setFolderFilterId] = useState<string>();
-  const [cleanupExplorerView, setCleanupExplorerView] = useState<CleanupExplorerView>('project');
   const [pendingProjectTrash, setPendingProjectTrash] = useState<ProjectStorageEntry>();
   const [lastProjectTrash, setLastProjectTrash] = useState<{ project: ProjectStorageEntry; files: DriveFile[] }>();
   const [isTrashingProject, setIsTrashingProject] = useState(false);
@@ -172,7 +213,13 @@ export function CleanDriveApp() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
   const [cleanProgress, setCleanProgress] = useState(0);
-  const [cleanResult, setCleanResult] = useState<{ succeeded: number; failed: number }>();
+  const [cleanFailedCount, setCleanFailedCount] = useState(0);
+  const [notice, setNotice] = useState<string>();
+  const [showEmptyTrash, setShowEmptyTrash] = useState(false);
+  const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
+  // Quota and account from the first API call of an initial scan, shown while files are still listed.
+  const [scanAccount, setScanAccount] = useState<DriveAccount>();
+  const scanAccountRef = useRef<DriveAccount | undefined>(undefined);
   const [lastTrashBatch, setLastTrashBatch] = useState<DriveFile[]>([]);
   const [isRestoring, setIsRestoring] = useState(false);
   const [accessAudits, setAccessAudits] = useState<Record<string, AccessAuditResult>>({});
@@ -188,6 +235,13 @@ export function CleanDriveApp() {
   const [classifiedFiles, setClassifiedFiles] = useState<ClassifiedFile[]>([]);
   const [classificationPending, setClassificationPending] = useState(false);
   const [fastSummary, setFastSummary] = useState(loadFastDriveSummary);
+  const mountedRef = useRef(true);
+  const [pendingRedirect, setPendingRedirect] = useState(initialRedirectOutcome);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
 
   useEffect(() => {
@@ -227,16 +281,17 @@ export function CleanDriveApp() {
       || scanState !== 'idle'
     ) return;
 
-    let cancelled = false;
+    // Only the pending timer is cancelled on re-render. Once the attempt starts, its own
+    // 'running' state change re-runs this effect; tying the result to that cleanup used to
+    // drop every outcome and leave the app stuck on "Đang tự kết nối lại".
     const timer = window.setTimeout(() => {
-      if (cancelled) return;
       setAutoReconnectState('running');
       setSyncSummary('Đang tự xác minh phiên Google…');
       setMessage(undefined);
 
       syncGoogleDrive(snapshot, () => undefined, 'silent')
         .then((result) => {
-          if (cancelled) return;
+          if (!mountedRef.current) return;
           setSnapshot(result.snapshot);
           setIsCached(false);
           setAutoReconnectState('connected');
@@ -258,17 +313,14 @@ export function CleanDriveApp() {
           }
         })
         .catch(() => {
-          if (cancelled) return;
+          if (!mountedRef.current) return;
           setAutoReconnectState('failed');
           setSyncSummary('Phiên Google cần xác nhận lại');
           setMessage('Phiên Google hiện tại không thể tự khôi phục. Bấm Kết nối lại Drive để xác nhận tài khoản.');
         });
     }, 120);
 
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    return () => window.clearTimeout(timer);
   }, [bootState, isCached, snapshot, autoReconnectState, scanState]);
 
   useEffect(() => {
@@ -330,24 +382,29 @@ export function CleanDriveApp() {
     () => folderFilterId ? collectDescendantIds(effectiveFiles, folderFilterId) : undefined,
     [effectiveFiles, folderFilterId],
   );
-  const visibleFiles = useMemo(() => {
-    const base = filterByCategory(classifiedFiles, activeCategory);
+  // Files in the current scope (whole Drive, one project/folder, or a project's archive-safe files).
+  const scopedFiles = useMemo(() => {
     const scoped = projectFilterId
-      ? base.filter((file) => file.project?.folderId === projectFilterId)
+      ? classifiedFiles.filter((file) => file.project?.folderId === projectFilterId)
       : folderFilterIds
-        ? base.filter((file) => folderFilterIds.has(file.id))
-        : base;
-    const archiveScoped = archiveSafeOnly
+        ? classifiedFiles.filter((file) => folderFilterIds.has(file.id))
+        : classifiedFiles;
+    return archiveSafeOnly
       ? scoped.filter((file) => isArchiveSafeCandidate(file, getRetentionPolicy(file.project?.retentionPolicyId)))
       : scoped;
-    return archiveScoped.sort((a, b) => (b.bytes > a.bytes ? 1 : b.bytes < a.bytes ? -1 : 0));
-  }, [classifiedFiles, activeCategory, projectFilterId, folderFilterIds, archiveSafeOnly]);
+  }, [classifiedFiles, projectFilterId, folderFilterIds, archiveSafeOnly]);
+  const categoryStats = useMemo(() => cleanupStatsByCategory(scopedFiles), [scopedFiles]);
+  const visibleFiles = useMemo(
+    () => filterByCategory(scopedFiles, activeCategory).sort(byCleanableThenSize),
+    [scopedFiles, activeCategory],
+  );
 
   const hasDriveData = Boolean(snapshot.email);
+  // Classification yields one entry per file, so an empty result for a non-empty Drive means
+  // "not classified yet" (deferred render or worker still running), never "nothing to clean".
   const isPreparingDerivedData = hasDriveData
     && snapshot.files.length > 0
-    && classifiedFiles.length === 0
-    && classificationPending;
+    && classifiedFiles.length === 0;
   const isBootRestoring = bootState === 'restoring';
   const isInitialSync = scanState === 'scanning' && !hasDriveData;
   const cleanupBlocked = !hasDriveData || isBootRestoring || scanState === 'scanning' || snapshot.incompleteSearch || isCached;
@@ -367,11 +424,16 @@ export function CleanDriveApp() {
     }
     return grouped;
   }, [classifiedFiles]);
-  const filteredProject = projectFilterId
-    ? projectStorage.projects.find((entry) => entry.folder.id === projectFilterId)
-    : undefined;
-  const filteredFolder = folderFilterId
-    ? projectStorage.projects.find((entry) => entry.folder.id === folderFilterId)
+  const unownedByProject = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const file of classifiedFiles) {
+      if (!file.project || file.ownedByMe !== false) continue;
+      counts.set(file.project.folderId, (counts.get(file.project.folderId) ?? 0) + 1);
+    }
+    return counts;
+  }, [classifiedFiles]);
+  const scopeEntry = projectFilterId || folderFilterId
+    ? projectStorage.projects.find((entry) => entry.folder.id === (projectFilterId ?? folderFilterId))
     : undefined;
   const archiveByProject = useMemo(() => buildArchiveSummaries(
     classifiedFiles,
@@ -386,21 +448,19 @@ export function CleanDriveApp() {
   const activeProjectBytes = projectStorage.projects
     .filter((entry) => entry.tagged && entry.status === 'active')
     .reduce((sum, entry) => sum + entry.bytes, 0n);
-  const finishedProjects = projectStorage.projects.filter(
-    (entry) => entry.tagged && entry.status && entry.status !== 'active',
-  );
-  const finishedProjectBytes = finishedProjects.reduce((sum, entry) => sum + entry.bytes, 0n);
-
-  const limit = snapshot.quota.limit ? toBytes(snapshot.quota.limit) : undefined;
-  const usage = toBytes(snapshot.quota.usage || snapshot.quota.usageInDrive);
-  const usageInDrive = toBytes(snapshot.quota.usageInDrive);
-  const trashUsage = toBytes(snapshot.quota.usageInDriveTrash);
-  const activeDriveUsage = usageInDrive > trashUsage ? usageInDrive - trashUsage : 0n;
-  const otherUsage = usage > usageInDrive ? usage - usageInDrive : 0n;
-  const usagePercent = limit && limit > 0n ? Math.min(100, Number((usage * 100n) / limit)) : undefined;
-  const percentOfLimit = (bytes: bigint) => limit && limit > 0n
-    ? Math.max(0, Math.min(100, Number((bytes * 100n) / limit)))
-    : 0;
+  const previewingScan = !hasDriveData && Boolean(scanAccount);
+  const activeQuota = hasDriveData ? snapshot.quota : scanAccount?.quota ?? {};
+  const trashUsage = toBytes(activeQuota.usageInDriveTrash);
+  // Emptying the trash needs no file index, so it is offered while the first scan runs.
+  const canEmptyTrash = (hasDriveData || previewingScan)
+    && !isBootRestoring
+    && (scanState !== 'scanning' || previewingScan)
+    && autoReconnectState !== 'running'
+    && !isCleaning
+    && !isRestoring
+    && !isTrashingProject
+    && !isRestoringProject
+    && trashUsage > 0n;
 
   useEffect(() => {
     if (!snapshot.email || classificationPending || classifiedFiles.length === 0) return;
@@ -454,43 +514,59 @@ export function CleanDriveApp() {
     setScanState('scanning');
     setScanCount(0);
     setMessage(undefined);
+    setNotice(undefined);
     setSelectedIds(new Set());
-    setCleanResult(undefined);
+    setCleanFailedCount(0);
     setLastTrashBatch([]);
     setAccessAudits({});
+    const showAccountEarly = (account: DriveAccount) => {
+      scanAccountRef.current = account;
+      setScanAccount(account);
+    };
     try {
-      const result = await syncGoogleDrive(hasDriveData ? snapshot : undefined, setScanCount);
-      setSnapshot(result.snapshot);
+      const result = await syncGoogleDrive(
+        hasDriveData ? snapshot : undefined,
+        setScanCount,
+        'interactive',
+        hasDriveData ? undefined : showAccountEarly,
+      );
+      // The trash may have been emptied while the list was loading; keep that quota.
+      const nextSnapshot = scanAccountRef.current
+        ? { ...result.snapshot, quota: scanAccountRef.current.quota }
+        : result.snapshot;
+      scanAccountRef.current = undefined;
+      setScanAccount(undefined);
+      setSnapshot(nextSnapshot);
       setIsCached(false);
       setAutoReconnectState('connected');
       setScanState('idle');
       setSyncSummary(
         result.mode === 'incremental'
           ? `Đồng bộ nhanh · ${result.changesApplied.toLocaleString('vi-VN')} thay đổi`
-          : `Quét toàn bộ · ${result.snapshot.files.length.toLocaleString('vi-VN')} file`
+          : `Quét toàn bộ · ${result.snapshot.files.length.toLocaleString('vi-VN')} file · ${Math.max(1, Math.round(result.stats.durationMs / 1000))} giây`
       );
       recordActivity({
         type: 'sync',
         title: result.mode === 'incremental' ? 'Đồng bộ thay đổi Drive' : 'Quét toàn bộ Drive',
-        detail: result.mode === 'incremental'
-          ? `${result.changesApplied.toLocaleString('vi-VN')} thay đổi được áp dụng vào metadata index.`
-          : `${result.snapshot.files.length.toLocaleString('vi-VN')} file được index lại.`,
+        detail: describeSync(result),
         count: result.mode === 'incremental' ? result.changesApplied : result.snapshot.files.length,
       });
       if (result.mode === 'incremental' && result.indexPatch) {
         patchDriveIndex(
-          result.snapshot,
+          nextSnapshot,
           result.indexPatch.upsertFiles,
           result.indexPatch.removedIds,
         ).catch(() => undefined);
       } else {
-        saveDriveIndex(result.snapshot).catch(() => undefined);
+        saveDriveIndex(nextSnapshot).then(requestPersistentStorage).catch(() => undefined);
       }
 
       if (result.snapshot.incompleteSearch) {
         setMessage('Google báo kết quả quét chưa đầy đủ. Clean đã khóa thao tác dọn; hãy quét lại trước khi thay đổi file.');
       }
     } catch (error) {
+      scanAccountRef.current = undefined;
+      setScanAccount(undefined);
       setScanState('error');
       setMessage(error instanceof Error ? error.message : 'Không thể kết nối Google Drive.');
     }
@@ -504,7 +580,7 @@ export function CleanDriveApp() {
     setScanCount(0);
     setMessage(undefined);
     setSelectedIds(new Set());
-    setCleanResult(undefined);
+    setCleanFailedCount(0);
     setLastTrashBatch([]);
     setAccessAudits({});
 
@@ -517,10 +593,11 @@ export function CleanDriveApp() {
       recordActivity({
         type: 'sync',
         title: 'Full re-index Google Drive',
-        detail: `${result.snapshot.files.length.toLocaleString('vi-VN')} file được index lại từ đầu.`,
+        detail: describeSync(result),
         count: result.snapshot.files.length,
       });
       await saveDriveIndex(result.snapshot);
+      requestPersistentStorage();
       setShowSettings(false);
     } catch (error) {
       setScanState('error');
@@ -534,8 +611,9 @@ export function CleanDriveApp() {
       await clearDriveIndex();
       clearFastDriveSummary();
       setFastSummary(undefined);
+      forgetAllTokens();
       setSyncSummary('Metadata cache trên thiết bị đã được xóa');
-      setMessage('Đã xóa metadata cache trên thiết bị này. Phiên Drive hiện tại vẫn giữ nguyên cho đến khi reload.');
+      setMessage('Đã xóa dữ liệu Drive lưu trên thiết bị này và đăng xuất Google khỏi Clean Drive trên máy này.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể xóa metadata cache.');
       throw error;
@@ -562,7 +640,7 @@ export function CleanDriveApp() {
       }
       return next;
     });
-    setCleanResult(undefined);
+    setCleanFailedCount(0);
   };
 
   const handleToggle = (file: (typeof classifiedFiles)[number]) => {
@@ -573,7 +651,7 @@ export function CleanDriveApp() {
       else next.add(file.id);
       return next;
     });
-    setCleanResult(undefined);
+    setCleanFailedCount(0);
   };
 
   const handleToggleAll = (files: typeof classifiedFiles) => {
@@ -588,7 +666,7 @@ export function CleanDriveApp() {
       }
       return next;
     });
-    setCleanResult(undefined);
+    setCleanFailedCount(0);
   };
 
   const handleConfirmedClean = async () => {
@@ -603,22 +681,23 @@ export function CleanDriveApp() {
 
     setIsCleaning(true);
     setCleanProgress(0);
-    setCleanResult(undefined);
+    setCleanFailedCount(0);
     setLastTrashBatch([]);
     setLastProjectTrash(undefined);
+    setNotice(undefined);
 
     try {
       const result = await moveFilesToTrash(safeSelection, setCleanProgress);
       const succeededIds = new Set(result.succeeded);
       const succeededFiles = safeSelection.filter((file) => succeededIds.has(file.id));
-      const nextSnapshot = {
+      const nextSnapshot = withTrashDelta({
         ...snapshot,
         files: snapshot.files.filter((file) => !succeededIds.has(file.id)),
-      };
+      }, sumBytes(succeededFiles));
       setSnapshot(nextSnapshot);
       patchDriveIndex(nextSnapshot, [], result.succeeded).catch(() => undefined);
       setLastTrashBatch(succeededFiles);
-      setCleanResult({ succeeded: result.succeeded.length, failed: result.failed.length });
+      setCleanFailedCount(result.failed.length);
       if (result.succeeded.length) {
         recordActivity({
           type: 'cleanup',
@@ -627,11 +706,10 @@ export function CleanDriveApp() {
             ? `${result.failed.length} file lỗi và chưa bị thay đổi.`
             : 'Tất cả file đã chọn được xử lý thành công.',
           count: result.succeeded.length,
-          bytes: succeededFiles.reduce((sum, file) => sum + file.bytes, 0n).toString(),
+          bytes: sumBytes(succeededFiles).toString(),
         });
       }
       setSelectedIds(new Set(result.failed.map((item) => item.id)));
-      if (result.failed.length) setMessage(`${result.failed.length} file chưa thể đưa vào thùng rác. Bạn có thể thử lại.`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể hoàn tất thao tác dọn.');
     } finally {
@@ -650,14 +728,14 @@ export function CleanDriveApp() {
       const restoredIds = new Set(result.succeeded);
       const restoredFiles = lastTrashBatch.filter((file) => restoredIds.has(file.id));
       const restoredUnique = restoredFiles.filter((file) => !snapshot.files.some((item) => item.id === file.id));
-      const nextSnapshot = {
+      const nextSnapshot = withTrashDelta({
         ...snapshot,
         files: [...snapshot.files, ...restoredUnique],
-      };
+      }, -sumBytes(restoredFiles));
       setSnapshot(nextSnapshot);
       patchDriveIndex(nextSnapshot, restoredUnique, []).catch(() => undefined);
       setLastTrashBatch(lastTrashBatch.filter((file) => !restoredIds.has(file.id)));
-      setCleanResult(undefined);
+      setCleanFailedCount(0);
       if (result.succeeded.length) {
         recordActivity({
           type: 'restore',
@@ -676,27 +754,68 @@ export function CleanDriveApp() {
     }
   };
 
+  const handleConfirmedEmptyTrash = async () => {
+    const trash = trashUsage;
+    setIsEmptyingTrash(true);
+    setMessage(undefined);
+    setNotice(undefined);
 
+    const startedDuringScan = previewingScan;
 
-
-
-
-  const openProjectFiles = (folderId: string) => {
-    setProjectFilterId(folderId);
-    setFolderFilterId(undefined);
-    setArchiveSafeOnly(false);
-    setActiveCategory('overview');
-    setSelectedIds(new Set());
-    setCleanupExplorerView('file');
+    try {
+      await emptyTrash();
+      if (!startedDuringScan) {
+        const nextSnapshot: DriveSnapshot = { ...snapshot, quota: emptiedQuota(snapshot.quota) };
+        setSnapshot(nextSnapshot);
+        patchDriveIndex(nextSnapshot, [], []).catch(() => undefined);
+      } else if (scanAccountRef.current) {
+        // The scan is still listing files; it picks this quota up when it finishes.
+        const next = { ...scanAccountRef.current, quota: emptiedQuota(scanAccountRef.current.quota) };
+        scanAccountRef.current = next;
+        setScanAccount(next);
+      } else {
+        // The scan finished while Google was emptying the trash.
+        setSnapshot((current) => ({ ...current, quota: emptiedQuota(current.quota) }));
+      }
+      // Nothing left in the trash to restore from.
+      setLastTrashBatch([]);
+      setLastProjectTrash(undefined);
+      recordActivity({
+        type: 'cleanup',
+        title: 'Đã dọn sạch thùng rác',
+        detail: 'Xoá vĩnh viễn toàn bộ file trong thùng rác Google Drive.',
+        bytes: trash.toString(),
+      });
+      setNotice(`Đã dọn sạch thùng rác, trả lại khoảng ${formatBytes(trash)}. Google Drive có thể mất vài phút để cập nhật con số dung lượng.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Không thể dọn sạch thùng rác.');
+    } finally {
+      setIsEmptyingTrash(false);
+      setShowEmptyTrash(false);
+    }
   };
 
-  const openFolderFiles = (folderId: string) => {
-    setFolderFilterId(folderId);
+  const clearScope = () => {
     setProjectFilterId(undefined);
+    setFolderFilterId(undefined);
     setArchiveSafeOnly(false);
+    setSelectedIds(new Set());
+  };
+
+  /** Jump from the Projects tab to that project's (or folder's) files on the cleanup screen. */
+  const openEntryFiles = (entry: ProjectStorageEntry, archiveSafe = false) => {
+    if (entry.tagged) {
+      setProjectFilterId(entry.folder.id);
+      setFolderFilterId(undefined);
+    } else {
+      setFolderFilterId(entry.folder.id);
+      setProjectFilterId(undefined);
+    }
+    setArchiveSafeOnly(archiveSafe);
     setActiveCategory('overview');
     setSelectedIds(new Set());
-    setCleanupExplorerView('file');
+    setMode('cleanup');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleRequestProjectTrash = (entry: ProjectStorageEntry) => {
@@ -726,6 +845,7 @@ export function CleanDriveApp() {
     const rootFolder = snapshot.files.find((file) => file.id === project.folder.id) ?? project.folder;
     setIsTrashingProject(true);
     setMessage(undefined);
+    setNotice(undefined);
     setLastTrashBatch([]);
 
     try {
@@ -734,17 +854,15 @@ export function CleanDriveApp() {
         throw new Error(result.failed[0]?.message || 'Không thể đưa folder project vào thùng rác.');
       }
 
-      const nextSnapshot = {
+      const nextSnapshot = withTrashDelta({
         ...snapshot,
         files: snapshot.files.filter((file) => !descendantIds.has(file.id)),
-      };
+      }, project.bytes);
       setSnapshot(nextSnapshot);
       patchDriveIndex(nextSnapshot, [], [...descendantIds]).catch(() => undefined);
       setLastProjectTrash({ project, files: backupFiles });
       setPendingProjectTrash(undefined);
-      setProjectFilterId(undefined);
-      setFolderFilterId(undefined);
-      setCleanupExplorerView('project');
+      if (projectFilterId === project.folder.id || folderFilterId === project.folder.id) clearScope();
       recordActivity({
         type: 'cleanup',
         title: 'Đã đưa toàn bộ project vào thùng rác',
@@ -752,7 +870,6 @@ export function CleanDriveApp() {
         count: project.fileCount,
         bytes: project.bytes.toString(),
       });
-      setMessage('Đã đưa project “' + project.name + '” vào thùng rác. Bạn có thể khôi phục nguyên project ngay trên màn Dọn dẹp.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể dọn toàn bộ project.');
     } finally {
@@ -767,6 +884,7 @@ export function CleanDriveApp() {
     const rootFolder = files.find((file) => file.id === project.folder.id) ?? project.folder;
     setIsRestoringProject(true);
     setMessage(undefined);
+    setNotice(undefined);
 
     try {
       const result = await restoreFilesFromTrash([rootFolder], () => undefined);
@@ -776,7 +894,7 @@ export function CleanDriveApp() {
 
       const existing = new Set(snapshot.files.map((file) => file.id));
       const restoredFiles = files.filter((file) => !existing.has(file.id));
-      const nextSnapshot = { ...snapshot, files: [...snapshot.files, ...restoredFiles] };
+      const nextSnapshot = withTrashDelta({ ...snapshot, files: [...snapshot.files, ...restoredFiles] }, -project.bytes);
       setSnapshot(nextSnapshot);
       patchDriveIndex(nextSnapshot, restoredFiles, []).catch(() => undefined);
       setLastProjectTrash(undefined);
@@ -787,7 +905,7 @@ export function CleanDriveApp() {
         count: project.fileCount,
         bytes: project.bytes.toString(),
       });
-      setMessage('Đã khôi phục project “' + project.name + '” khỏi thùng rác.');
+      setNotice(`Đã khôi phục project “${project.name}” khỏi thùng rác.`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể khôi phục project.');
     } finally {
@@ -869,27 +987,11 @@ export function CleanDriveApp() {
     }
   };
 
-  const handleReviewProject = (folderId: string) => {
-    setProjectFilterId(folderId);
-    setFolderFilterId(undefined);
-    setCleanupExplorerView('file');
-    setArchiveSafeOnly(false);
-    setActiveCategory('overview');
-    setSelectedIds(new Set());
-    setMode('cleanup');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
   const handleReviewArchiveSafe = (folderId: string) => {
-    setProjectFilterId(folderId);
-    setFolderFilterId(undefined);
-    setCleanupExplorerView('file');
-    setArchiveSafeOnly(true);
-    setActiveCategory('overview');
-    setSelectedIds(new Set());
+    const entry = projectStorage.projects.find((item) => item.folder.id === folderId);
+    if (!entry) return;
     setArchiveProjectId(undefined);
-    setMode('cleanup');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    openEntryFiles(entry, true);
   };
 
   const handleSaveProject = async (folderId: string, metadata: ProjectMetadataInput) => {
@@ -925,6 +1027,21 @@ export function CleanDriveApp() {
       setIsSavingProject(false);
     }
   };
+
+  // Back from a Google redirect sign-in (installed app): start the first scan, or explain a refusal.
+  // With cached data the auto-reconnect effect picks the new token up by itself.
+  useEffect(() => {
+    if (bootState !== 'ready' || !pendingRedirect) return;
+    const outcome = pendingRedirect;
+    setPendingRedirect(undefined);
+    if (!outcome.ok) {
+      if (!outcome.silent) setMessage(describeAuthError(outcome.error));
+      return;
+    }
+    if (!snapshot.email && scanState === 'idle') void handleScan();
+    // Runs once per redirect outcome; handleScan reads the latest state itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bootState, pendingRedirect]);
 
   return (
     <div className="app-shell">
@@ -990,16 +1107,7 @@ export function CleanDriveApp() {
       </header>
 
       <main id="top" className="workspace">
-        <section className="welcome-row">
-          <div>
-            <p className="eyebrow"><Sparkles size={14} /> Storage Operations · Hang Đôi</p>
-            <h1>Drive gọn, an toàn và đúng vòng đời project.</h1>
-            <p>Clean chỉ đề xuất. Mọi thay đổi đều cần xác nhận và có thể khôi phục sau khi đưa vào thùng rác.</p>
-          </div>
-          <button className="privacy-note" type="button" title="Clean Drive chỉ dùng metadata như tên, kích thước và ngày sửa. Nội dung file không được tải về.">
-            <ShieldCheck size={18} /> Không đọc nội dung file <Info size={14} />
-          </button>
-        </section>
+        <h1 className="sr-only">Clean Drive</h1>
 
         {hasDriveData ? (
         <nav className="clean-mode-tabs" aria-label="Khu vực Clean Drive">
@@ -1021,6 +1129,16 @@ export function CleanDriveApp() {
         </nav>
         ) : null}
 
+        {notice ? (
+          <div className="notice-banner" role="status">
+            <CheckCircle2 size={18} />
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice(undefined)} aria-label="Đóng thông báo"><X size={16} /></button>
+          </div>
+        ) : null}
+
+        <InstallHint />
+
         {message ? (
           <div className="message-banner" role="alert">
             <AlertCircle size={18} />
@@ -1035,6 +1153,16 @@ export function CleanDriveApp() {
 
         {isBootRestoring && fastSummary ? (
           <DriveFastBoot summary={fastSummary} />
+        ) : isInitialSync && scanAccount ? (
+          <>
+            <StorageSummary
+              quota={scanAccount.quota}
+              canEmptyTrash={canEmptyTrash}
+              isEmptyingTrash={isEmptyingTrash}
+              onEmptyTrash={() => setShowEmptyTrash(true)}
+            />
+            <ScanProgress count={scanCount} hasTrash={trashUsage > 0n} />
+          </>
         ) : isBootRestoring || isInitialSync ? (
           <DriveSyncState mode={isBootRestoring ? 'restoring' : 'scanning'} count={scanCount} />
         ) : !hasDriveData ? (
@@ -1044,189 +1172,102 @@ export function CleanDriveApp() {
             onConnect={() => { void handleScan(); }}
           />
         ) : isPreparingDerivedData ? (
-          <div className="derive-loading" aria-live="polite">
-            <span className="derive-loading__spinner" />
-            <div>
-              <strong>Đang chuẩn bị dữ liệu Drive…</strong>
-              <span>Ưu tiên hiển thị giao diện trước, phân loại file chạy sau.</span>
+          <>
+            <StorageSummary
+              quota={snapshot.quota}
+              canEmptyTrash={canEmptyTrash}
+              isEmptyingTrash={isEmptyingTrash}
+              onEmptyTrash={() => setShowEmptyTrash(true)}
+            />
+            <div className="derive-loading" aria-live="polite">
+              <span className="derive-loading__spinner" />
+              <div>
+                <strong>Đang phân loại {snapshot.files.length.toLocaleString('vi-VN')} file…</strong>
+                <span>Tìm bản trùng, file lớn và file lâu không mở.</span>
+              </div>
             </div>
-          </div>
+          </>
         ) : mode === 'cleanup' ? (
           <>
-            <section className="dashboard-grid" aria-label="Tổng quan dung lượng">
-              <div className="storage-card">
-                <div className="storage-card__top">
-                  <div>
-                    <p>Dung lượng tài khoản đã dùng</p>
-                    <strong>
-                      {formatBytes(usage)}
-                      <small>{limit ? ` / ${formatBytes(limit)}` : ' · quota do tổ chức quản lý'}</small>
-                    </strong>
-                  </div>
-                  <span className={usagePercent === undefined ? 'is-unbounded' : ''} style={usagePercent === undefined ? undefined : { background: `conic-gradient(var(--blue) ${usagePercent}%, #edf1f7 0)` }}>
-                    {usagePercent === undefined ? '—' : `${usagePercent}%`}
+            <StorageSummary
+              quota={snapshot.quota}
+              canEmptyTrash={canEmptyTrash}
+              isEmptyingTrash={isEmptyingTrash}
+              onEmptyTrash={() => setShowEmptyTrash(true)}
+            />
+
+            <section className="cleanup-section" aria-labelledby="cleanup-title">
+              <div className="cleanup-section__head">
+                <h2 id="cleanup-title">
+                  {categoryStats.overview.count > 0
+                    ? <>Có thể giải phóng khoảng {formatBytes(categoryStats.overview.bytes)}</>
+                    : 'Chưa có gì cần dọn'}
+                </h2>
+                <p>
+                  Clean chỉ gợi ý, bạn chọn file nào sẽ chuyển vào thùng rác. File gắn sao, mới sửa trong 30 ngày,
+                  file gốc / final và dự án đang chạy luôn được khoá.
+                </p>
+              </div>
+
+              {scopeEntry ? (
+                <div className="scope-banner">
+                  <FolderKanban size={16} aria-hidden="true" />
+                  <span>
+                    {archiveSafeOnly ? 'File an toàn để dọn sau bàn giao trong ' : 'Chỉ hiện file trong '}
+                    <strong>{scopeEntry.name}</strong>
+                    {scopeEntry.client ? ` · ${scopeEntry.client}` : ''}
                   </span>
+                  <button type="button" onClick={clearScope}>Xem toàn bộ Drive</button>
                 </div>
-                <div className="storage-track" aria-label={usagePercent === undefined ? 'Không có giới hạn quota cá nhân' : `Đã dùng ${usagePercent}%`}>
-                  <span className="storage-track__files" style={{ width: `${percentOfLimit(activeDriveUsage)}%` }} />
-                  <span className="storage-track__trash" style={{ width: `${percentOfLimit(trashUsage)}%` }} />
-                  <span className="storage-track__other" style={{ width: `${percentOfLimit(otherUsage)}%` }} />
-                </div>
-                <div className="storage-legend">
-                  <span><i className="legend-files" /> Drive đang dùng {formatBytes(activeDriveUsage)}</span>
-                  <span><i className="legend-trash" /> Thùng rác {formatBytes(trashUsage)}</span>
-                  <span><i className="legend-other" /> Ngoài Drive {formatBytes(otherUsage)}</span>
-                  {limit ? <span><i className="legend-free" /> Còn trống {formatBytes(limit > usage ? limit - usage : 0n)}</span> : null}
-                </div>
-              </div>
+              ) : null}
 
-              <StatCard
-                label="Project đã qua"
-                value={formatBytes(finishedProjectBytes)}
-                detail={`${finishedProjects.length} project đã bàn giao / lưu trữ`}
-                icon={<ScanSearch size={21} />}
-                tone="green"
+              <CategoryNav
+                active={activeCategory}
+                stats={categoryStats}
+                onChange={(category) => setActiveCategory(category)}
               />
-              <StatCard
-                label="Active Project"
-                value={formatBytes(activeProjectBytes)}
-                detail={`${projectStorage.projects.filter((entry) => entry.tagged && entry.status === 'active').length} project đang được bảo vệ`}
-                icon={<FolderKanban size={21} />}
-                tone="violet"
+
+              {cleanupBlocked ? (
+                <p className="inline-note" role="status">
+                  <AlertCircle size={15} aria-hidden="true" />
+                  {scanState === 'scanning'
+                    ? 'Đang đồng bộ Drive, thao tác dọn tạm khoá.'
+                    : isCached
+                      ? 'Đang xem dữ liệu lưu trên máy. Bấm “Kết nối lại Drive” ở góc trên để dọn.'
+                      : 'Lần quét chưa đầy đủ nên thao tác dọn đang khoá. Hãy đồng bộ lại.'}
+                </p>
+              ) : null}
+
+              <FileTable
+                files={visibleFiles}
+                activeCategory={activeCategory}
+                selectedIds={selectedIds}
+                cleanupBlocked={cleanupBlocked}
+                rules={rules}
+                onRulesChange={updateRules}
+                onToggle={handleToggle}
+                onToggleAll={handleToggleAll}
+                onChooseDuplicateKeeper={handleChooseDuplicateKeeper}
+              />
+
+              <CleanupBar
+                selected={selectedFiles}
+                isCleaning={isCleaning}
+                progress={cleanProgress}
+                failedCount={cleanFailedCount}
+                cleanupBlocked={cleanupBlocked}
+                undoFiles={lastTrashBatch}
+                isRestoring={isRestoring}
+                onClean={() => setShowConfirm(true)}
+                onClear={() => setSelectedIds(new Set())}
+                onUndo={handleUndo}
+                onDismissUndo={() => setLastTrashBatch([])}
               />
             </section>
-
-            <StorageHealthPanel
-              projects={projectStorage.projects}
-              archiveByProject={archiveByProject}
-              audits={accessAudits}
-              unclassifiedBytes={projectStorage.unclassifiedBytes}
-              unclassifiedCount={projectStorage.unclassifiedCount}
-              usagePercent={usagePercent}
-              lastSyncedAt={snapshot.lastSyncedAt}
-              isCached={isCached}
-              onProjects={() => setMode('projects')}
-              onAccess={() => setMode('access')}
-              onArchive={(folderId) => { setArchiveProjectId(folderId); setMode('projects'); }}
-              onCleanup={() => { setMode('cleanup'); setCleanupExplorerView('project'); setActiveCategory('overview'); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
-              onSync={() => { void handleScan(); }}
-            />
-
-            <section className="media-footprint" aria-label="Phân bổ asset">
-              <div className="media-footprint__heading">
-                <strong>Asset footprint</strong>
-                <span>Nhóm file đang chiếm nhiều dung lượng nhất</span>
-              </div>
-              <div className="media-footprint__items">
-                {mediaFootprint.map((item) => (
-                  <div className="media-footprint__item" key={item.kind}>
-                    <span>{kindLabels[item.kind]}</span>
-                    <strong>{formatBytes(item.bytes)}</strong>
-                    <small>{item.count.toLocaleString('vi-VN')} file</small>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <CleanupExplorer
-              view={cleanupExplorerView}
-              entries={projectStorage.projects}
-              files={classifiedFiles}
-              archiveByProject={archiveByProject}
-              cleanupBlocked={cleanupBlocked}
-              lastTrash={lastProjectTrash ? {
-                name: lastProjectTrash.project.name,
-                bytes: lastProjectTrash.project.bytes,
-                count: lastProjectTrash.project.fileCount,
-              } : undefined}
-              isRestoring={isRestoringProject}
-              onViewChange={(nextView) => {
-                setCleanupExplorerView(nextView);
-                if (nextView !== 'file') {
-                  setProjectFilterId(undefined);
-                  setFolderFilterId(undefined);
-                  setArchiveSafeOnly(false);
-                  setSelectedIds(new Set());
-                }
-              }}
-              onOpenProjectFiles={openProjectFiles}
-              onOpenFolderFiles={openFolderFiles}
-              onOpenArchive={(folderId) => { setArchiveProjectId(folderId); setMode('projects'); }}
-              onTrashProject={handleRequestProjectTrash}
-              onUndoProjectTrash={handleUndoProjectTrash}
-              onManageProjects={() => setMode('projects')}
-            />
-
-            {cleanupExplorerView === 'file' ? (
-              <>
-                {filteredProject || filteredFolder ? (
-                  <div className="project-filter-banner">
-                    <div>
-                      <FolderKanban size={17} />
-                      <span>
-                        {archiveSafeOnly ? 'Archive review · ' : filteredProject ? 'Dự án · ' : 'Folder · '}
-                        <strong>{(filteredProject || filteredFolder)?.name}</strong>
-                        {(filteredProject || filteredFolder)?.client ? ' · ' + (filteredProject || filteredFolder)?.client : ''}
-                      </span>
-                    </div>
-                    <button type="button" onClick={() => {
-                      setProjectFilterId(undefined);
-                      setFolderFilterId(undefined);
-                      setArchiveSafeOnly(false);
-                      setSelectedIds(new Set());
-                      setCleanupExplorerView('project');
-                    }}>Quay lại dự án</button>
-                  </div>
-                ) : null}
-
-                <section className="work-grid">
-                  <aside className="left-rail">
-                    <div className="rail-label">Nhóm đề xuất</div>
-                    <CategoryNav active={activeCategory} files={classifiedFiles} onChange={setActiveCategory} />
-                    <div className="trash-callout">
-                      <span><Trash2 size={18} /></span>
-                      <div>
-                        <strong>{formatBytes(snapshot.quota.usageInDriveTrash)}</strong>
-                        <p>đang ở thùng rác</p>
-                      </div>
-                    </div>
-                  </aside>
-
-                  <FileTable
-                    files={visibleFiles}
-                    activeCategory={activeCategory}
-                    selectedIds={selectedIds}
-                    cleanupBlocked={cleanupBlocked}
-                    rules={rules}
-                    onRulesChange={updateRules}
-                    onToggle={handleToggle}
-                    onToggleAll={handleToggleAll}
-                    onChooseDuplicateKeeper={handleChooseDuplicateKeeper}
-                  />
-
-                  <CleanupPanel
-                    selected={selectedFiles}
-                    isCleaning={isCleaning}
-                    progress={cleanProgress}
-                    result={cleanResult}
-                    cleanupBlocked={cleanupBlocked}
-                    blockedReason={scanState === 'scanning'
-                      ? 'Clean đang đồng bộ Drive. Mọi thay đổi file tạm thời bị khóa.'
-                      : isCached
-                        ? 'Dữ liệu đã được khôi phục sau reload nhưng Google Drive chưa được xác minh lại. Hãy bấm Kết nối lại Drive.'
-                        : 'Lần quét chưa hoàn chỉnh nên Clean đã khóa mọi thay đổi file.'}
-                    undoFiles={lastTrashBatch}
-                    isRestoring={isRestoring}
-                    onClean={() => setShowConfirm(true)}
-                    onClear={() => setSelectedIds(new Set())}
-                    onUndo={handleUndo}
-                  />
-                </section>
-              </>
-            ) : null}
 
             <footer className="footer-note">
-              <HardDrive size={15} /> Dung lượng giải phóng là ước tính từ metadata Google Drive và có thể cập nhật chậm sau khi dọn.
+              <HardDrive size={15} aria-hidden="true" />
+              Clean Drive chỉ đọc tên, dung lượng và ngày sửa của file, không tải nội dung về. Số dung lượng là ước tính và có thể cập nhật chậm vài phút.
             </footer>
           </>
         ) : mode === 'projects' ? (
@@ -1257,8 +1298,19 @@ export function CleanDriveApp() {
               coreProjects={coreProjects}
               coreConnected={coreState === 'connected'}
               isSaving={isSavingProject}
+              cleanupBlocked={cleanupBlocked}
+              unownedByProject={unownedByProject}
+              lastTrash={lastProjectTrash ? {
+                name: lastProjectTrash.project.name,
+                bytes: lastProjectTrash.project.bytes,
+                count: lastProjectTrash.project.fileCount,
+              } : undefined}
+              isRestoring={isRestoringProject}
               onSave={handleSaveProject}
               onOpenArchive={setArchiveProjectId}
+              onOpenFiles={(entry) => openEntryFiles(entry)}
+              onTrashProject={handleRequestProjectTrash}
+              onUndoTrash={handleUndoProjectTrash}
             />
             </>
           </Suspense>
@@ -1314,6 +1366,18 @@ export function CleanDriveApp() {
             isWorking={isTrashingProject}
             onCancel={() => setPendingProjectTrash(undefined)}
             onConfirm={handleConfirmedProjectTrash}
+          />
+        </Suspense>
+      ) : null}
+
+      {showEmptyTrash ? (
+        <Suspense fallback={null}>
+          <EmptyTrashDialog
+            bytes={trashUsage}
+            email={snapshot.email ?? scanAccount?.email}
+            isWorking={isEmptyingTrash}
+            onCancel={() => setShowEmptyTrash(false)}
+            onConfirm={handleConfirmedEmptyTrash}
           />
         </Suspense>
       ) : null}

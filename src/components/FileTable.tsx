@@ -7,7 +7,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { formatBytes, formatDate } from '../lib/format';
+import { driveLink, formatBytes, formatDate } from '../lib/format';
 import type { CategoryId, ClassifiedFile, CleanupRules, FileKind } from '../types';
 import { FileIcon } from './FileIcon';
 
@@ -65,6 +65,23 @@ function reasonLabel(file: ClassifiedFile, oldFileDays: number): string {
   }
   if (file.categories.includes('empty')) return 'Không có file bên trong';
   return 'Đề xuất xem lại';
+}
+
+function categoryDescription(category: CategoryId, rules: CleanupRules): string {
+  const large = LARGE_OPTIONS.find((option) => option.value === rules.largeFileBytes)?.label ?? formatBytes(BigInt(rules.largeFileBytes));
+  const old = OLD_OPTIONS.find((option) => option.value === rules.oldFileDays)?.label ?? `${rules.oldFileDays} ngày`;
+  switch (category) {
+    case 'duplicate':
+      return 'File giống hệt nhau về nội dung. Mỗi nhóm giữ lại 1 bản; bấm “Giữ bản này” để đổi bản được giữ.';
+    case 'large':
+      return `File từ ${large} trở lên, lớn nhất ở trên.`;
+    case 'old':
+      return `File không ai mở hay sửa trong ${old} trở lên.`;
+    case 'empty':
+      return 'Folder không chứa file hay folder con nào.';
+    default:
+      return 'Mọi file nên xem lại, file dọn được và lớn nhất ở trên. File có ổ khoá được bảo vệ nên không chọn được.';
+  }
 }
 
 function disabledReason(file: ClassifiedFile, cleanupBlocked?: boolean): string | undefined {
@@ -131,46 +148,60 @@ export function FileTable({
 
   const renderedDuplicateGroups = duplicateGroups.slice(0, Math.max(20, Math.floor(renderLimit / 4)));
 
+  const showLargeRule = activeCategory === 'overview' || activeCategory === 'large';
+  const showOldRule = activeCategory === 'overview' || activeCategory === 'old';
+
   return (
     <section className="files-card" aria-labelledby="files-title">
       <div className="files-card__header">
-        <div className="files-card__title">
-          <p className="eyebrow">{activeCategory === 'duplicate' ? 'Duplicate review' : 'Xem trước khi dọn'}</p>
-          <h2 id="files-title">{activeCategory === 'duplicate' ? 'Các nhóm file trùng' : 'Các file nên xem lại'}</h2>
-        </div>
+        <p id="files-title" className="files-card__lead">{categoryDescription(activeCategory, rules)}</p>
 
         <div className="files-toolbar">
-          <div className="table-rules" aria-label="Ngưỡng đề xuất dọn">
-            <SlidersHorizontal size={15} aria-hidden="true" />
-            <label>
-              <span>File lớn</span>
-              <select
-                value={rules.largeFileBytes}
-                onChange={(event) => onRulesChange({ ...rules, largeFileBytes: Number(event.target.value) })}
-              >
-                {LARGE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>≥ {option.label}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span>File cũ</span>
-              <select
-                value={rules.oldFileDays}
-                onChange={(event) => onRulesChange({ ...rules, oldFileDays: Number(event.target.value) })}
-              >
-                {OLD_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>≥ {option.label}</option>
-                ))}
-              </select>
-            </label>
-          </div>
+          {showLargeRule || showOldRule ? (
+            <div className="table-rules" aria-label="Ngưỡng gợi ý dọn">
+              <SlidersHorizontal size={15} aria-hidden="true" />
+              {showLargeRule ? (
+                <label>
+                  <span>File lớn từ</span>
+                  <select
+                    value={rules.largeFileBytes}
+                    onChange={(event) => onRulesChange({ ...rules, largeFileBytes: Number(event.target.value) })}
+                  >
+                    {LARGE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {showOldRule ? (
+                <label>
+                  <span>Không mở từ</span>
+                  <select
+                    value={rules.oldFileDays}
+                    onChange={(event) => onRulesChange({ ...rules, oldFileDays: Number(event.target.value) })}
+                  >
+                    {OLD_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+            </div>
+          ) : null}
 
           <label className="search-box">
             <Search size={17} aria-hidden="true" />
             <span className="sr-only">Tìm theo tên file</span>
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm theo tên" />
           </label>
+
+          {selectableFiles.length > 0 ? (
+            <button type="button" className="ghost-action select-all-action" onClick={() => onToggleAll(selectableFiles)}>
+              {allSelected
+                ? 'Bỏ chọn tất cả'
+                : `${activeCategory === 'duplicate' ? 'Chọn tất cả bản dư' : 'Chọn tất cả'} (${selectableFiles.length.toLocaleString('vi-VN')})`}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -226,9 +257,7 @@ export function FileTable({
                             <strong>{file.name}</strong>
                             <span>
                               {file.project?.name || kindLabels[file.kind]}
-                              {file.webViewLink ? (
-                                <> · <a href={file.webViewLink} target="_blank" rel="noreferrer">Mở Drive <ExternalLink size={10} /></a></>
-                              ) : null}
+                              {' · '}<a href={driveLink(file)} target="_blank" rel="noreferrer">Mở Drive <ExternalLink size={10} /></a>
                             </span>
                           </div>
                         </div>
@@ -309,11 +338,9 @@ export function FileTable({
                     <strong>{file.name}</strong>
                     <span className="file-meta-line">
                       <small className="file-kind-chip">{kindLabels[file.kind]}</small>
-                      {file.webViewLink ? (
-                        <a href={file.webViewLink} target="_blank" rel="noreferrer">
-                          Mở Drive <ExternalLink size={11} />
-                        </a>
-                      ) : null}
+                      <a href={driveLink(file)} target="_blank" rel="noreferrer">
+                        Mở Drive <ExternalLink size={11} />
+                      </a>
                     </span>
                   </span>
                 </div>

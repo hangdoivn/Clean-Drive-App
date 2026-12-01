@@ -29,3 +29,12 @@ export function daysAgo(days: number): string {
   date.setDate(date.getDate() - days);
   return date.toISOString();
 }
+
+/** Drive web URL for a file or folder; derived so the scan does not need to fetch webViewLink. */
+export function driveLink(file: { id: string; mimeType: string; webViewLink?: string }): string {
+  if (file.webViewLink) return file.webViewLink;
+  const id = encodeURIComponent(file.id);
+  return file.mimeType === 'application/vnd.google-apps.folder'
+    ? `https://drive.google.com/drive/folders/${id}`
+    : `https://drive.google.com/open?id=${id}`;
+}

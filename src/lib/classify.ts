@@ -165,6 +165,29 @@ export function filterByCategory(files: ClassifiedFile[], category: CategoryId):
   return files.filter((file) => file.categories.includes(category));
 }
 
+export type CategoryStats = Record<CategoryId, { count: number; bytes: bigint }>;
+
+/** What can actually be cleaned per group: protected files and duplicate keepers are excluded. */
+export function cleanupStatsByCategory(files: ClassifiedFile[]): CategoryStats {
+  const stats: CategoryStats = {
+    overview: { count: 0, bytes: 0n },
+    duplicate: { count: 0, bytes: 0n },
+    large: { count: 0, bytes: 0n },
+    old: { count: 0, bytes: 0n },
+    empty: { count: 0, bytes: 0n },
+  };
+  for (const file of files) {
+    if (!isCleanupCandidate(file)) continue;
+    stats.overview.count += 1;
+    stats.overview.bytes += file.bytes;
+    for (const category of file.categories) {
+      stats[category].count += 1;
+      stats[category].bytes += file.bytes;
+    }
+  }
+  return stats;
+}
+
 export function totalBytes(files: ClassifiedFile[]): bigint {
   return files.reduce((sum, file) => sum + file.bytes, 0n);
 }

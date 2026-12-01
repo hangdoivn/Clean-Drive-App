@@ -1,0 +1,18 @@
+{
+  "id": "/clean-drive",
+  "name": "Clean Drive — Hang Đôi",
+  "short_name": "Clean Drive",
+  "description": "Tìm file trùng, file lớn và file lâu không mở trong Google Drive, rồi dọn có kiểm soát.",
+  "lang": "vi",
+  "start_url": "/clean-drive?source=app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f7fb",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
