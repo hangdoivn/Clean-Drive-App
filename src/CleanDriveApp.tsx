@@ -21,6 +21,8 @@ import { DriveConnectState } from './components/DriveConnectState';
 import { DriveFastBoot } from './components/DriveFastBoot';
 import { StorageSummary } from './components/StorageSummary';
 import { ScanProgress } from './components/ScanProgress';
+import { InstallHint } from './components/InstallHint';
+import { describeAuthError, forgetAllTokens, takeRedirectOutcome } from './lib/google-auth';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FileTable } from './components/FileTable';
 import {
@@ -94,6 +96,9 @@ const EmptyTrashDialog = lazy(() =>
 function PanelLoading({ label }: { label: string }) {
   return <div className="panel-loading" aria-live="polite">{label}</div>;
 }
+
+// Read once when this module loads (after main.tsx finished a redirect sign-in, if any).
+const initialRedirectOutcome = takeRedirectOutcome();
 
 const RULES_STORAGE_KEY = 'hangdoi-clean-drive-rules-v1';
 const DUPLICATE_KEEPERS_KEY = 'hangdoi-clean-drive-duplicate-keepers-v1';
@@ -231,6 +236,7 @@ export function CleanDriveApp() {
   const [classificationPending, setClassificationPending] = useState(false);
   const [fastSummary, setFastSummary] = useState(loadFastDriveSummary);
   const mountedRef = useRef(true);
+  const [pendingRedirect, setPendingRedirect] = useState(initialRedirectOutcome);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -605,8 +611,9 @@ export function CleanDriveApp() {
       await clearDriveIndex();
       clearFastDriveSummary();
       setFastSummary(undefined);
+      forgetAllTokens();
       setSyncSummary('Metadata cache trên thiết bị đã được xóa');
-      setMessage('Đã xóa metadata cache trên thiết bị này. Phiên Drive hiện tại vẫn giữ nguyên cho đến khi reload.');
+      setMessage('Đã xóa dữ liệu Drive lưu trên thiết bị này và đăng xuất Google khỏi Clean Drive trên máy này.');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể xóa metadata cache.');
       throw error;
@@ -1021,6 +1028,21 @@ export function CleanDriveApp() {
     }
   };
 
+  // Back from a Google redirect sign-in (installed app): start the first scan, or explain a refusal.
+  // With cached data the auto-reconnect effect picks the new token up by itself.
+  useEffect(() => {
+    if (bootState !== 'ready' || !pendingRedirect) return;
+    const outcome = pendingRedirect;
+    setPendingRedirect(undefined);
+    if (!outcome.ok) {
+      if (!outcome.silent) setMessage(describeAuthError(outcome.error));
+      return;
+    }
+    if (!snapshot.email && scanState === 'idle') void handleScan();
+    // Runs once per redirect outcome; handleScan reads the latest state itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bootState, pendingRedirect]);
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -1114,6 +1136,8 @@ export function CleanDriveApp() {
             <button type="button" onClick={() => setNotice(undefined)} aria-label="Đóng thông báo"><X size={16} /></button>
           </div>
         ) : null}
+
+        <InstallHint />
 
         {message ? (
           <div className="message-banner" role="alert">

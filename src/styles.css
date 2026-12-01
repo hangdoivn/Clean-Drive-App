@@ -2261,6 +2261,19 @@ a.hub-card:hover {
   .project-row__actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
 
+/* Install nudge (phones, until installed or dismissed) */
+.install-hint { display: flex; align-items: center; gap: 12px; margin: -6px 0 20px; padding: 12px 12px 12px 14px; border: 1px solid #d6e1fb; border-radius: 14px; background: #f5f8ff; }
+.install-hint img { flex: 0 0 auto; border-radius: 10px; }
+.install-hint > div { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.install-hint strong { color: var(--ink); font-size: 0.875rem; font-weight: 740; }
+.install-hint span { color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
+.install-hint span svg { display: inline-block; margin: 0 1px -2px; color: var(--blue); }
+
+/* Installed app: keep content clear of the notch and the home indicator. */
+.topbar { padding-top: env(safe-area-inset-top); height: calc(70px + env(safe-area-inset-top)); }
+.workspace { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+.cleanup-bar { bottom: calc(16px + env(safe-area-inset-bottom)); }
+
 @media (max-width: 900px) {
   .category-tabs { grid-template-columns: none; grid-auto-columns: minmax(132px, 1fr); grid-auto-flow: column; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: none; }
   .category-tabs::-webkit-scrollbar { display: none; }
@@ -2269,6 +2282,14 @@ a.hub-card:hover {
 @media (max-width: 680px) {
   .project-row { grid-template-columns: 1fr auto; }
   .project-row__actions { grid-column: 1 / -1; grid-row: auto; flex-direction: row; }
+}
+
+@media (max-width: 680px) {
+  .topbar { height: calc(64px + env(safe-area-inset-top)); }
+  .cleanup-bar { bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .install-hint { flex-wrap: wrap; }
+  .install-hint > div { flex-basis: calc(100% - 100px); }
+  .install-hint .bar-primary-action { order: 3; width: 100%; }
 }
 
 @media (max-width: 680px) {
