@@ -20,19 +20,19 @@ export function ConfirmDialog({ files, onCancel, onConfirm }: ConfirmDialogProps
   }, []);
 
   return (
-    <dialog ref={dialogRef} className="confirm-dialog" onCancel={onCancel}>
+    <dialog ref={dialogRef} className="confirm-dialog" aria-labelledby="confirm-clean-title" onCancel={onCancel}>
       <button className="dialog-close" type="button" onClick={onCancel} aria-label="Đóng">
         <X size={20} />
       </button>
       <span className="dialog-icon"><AlertTriangle size={24} /></span>
-      <p className="eyebrow">Xác nhận lần cuối</p>
-      <h2>Đưa {files.length} file vào thùng rác?</h2>
+      <h2 id="confirm-clean-title">Chuyển {files.length.toLocaleString('vi-VN')} file ({formatBytes(bytes)}) vào thùng rác?</h2>
       <p>
-        Dung lượng ước tính <strong>{formatBytes(bytes)}</strong>. File không bị xóa vĩnh viễn và có thể khôi phục trong 30 ngày.
+        File chưa bị xoá vĩnh viễn: bạn bấm Hoàn tác ngay sau đó, hoặc khôi phục từ thùng rác Google Drive trong 30 ngày.
+        Dung lượng chỉ được trả lại khi thùng rác được dọn sạch.
       </p>
       <div className="dialog-actions">
-        <button type="button" className="secondary-action" onClick={onCancel}>Quay lại kiểm tra</button>
-        <button type="button" className="danger-action" onClick={onConfirm}>Xác nhận đưa vào thùng rác</button>
+        <button type="button" className="secondary-action" onClick={onCancel}>Xem lại</button>
+        <button type="button" className="danger-action" onClick={onConfirm}>Chuyển vào thùng rác</button>
       </div>
     </dialog>
   );

@@ -1,4 +1,4 @@
-import { Archive, Check, FolderKanban, PackageCheck, Pencil, Save, Search, ShieldCheck, X } from 'lucide-react';
+import { Archive, Check, ChevronRight, FolderKanban, PackageCheck, Pencil, RotateCcw, Save, Search, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatBytes } from '../lib/format';
 import type { ArchiveProjectSummary, CoreProject, ProjectMetadataInput, ProjectStatus, ProjectStorageEntry, RetentionPolicyId } from '../types';
@@ -14,8 +14,15 @@ type ProjectStoragePanelProps = {
   coreProjects?: CoreProject[];
   coreConnected?: boolean;
   isSaving?: boolean;
+  cleanupBlocked: boolean;
+  unownedByProject: Map<string, number>;
+  lastTrash?: { name: string; bytes: bigint; count: number };
+  isRestoring?: boolean;
   onSave: (folderId: string, metadata: ProjectMetadataInput) => Promise<void>;
   onOpenArchive: (folderId: string) => void;
+  onOpenFiles: (entry: ProjectStorageEntry) => void;
+  onTrashProject: (entry: ProjectStorageEntry) => void;
+  onUndoTrash: () => void;
 };
 
 const statusLabel: Record<ProjectStatus, string> = {
@@ -39,8 +46,15 @@ export function ProjectStoragePanel({
   coreProjects = [],
   coreConnected,
   isSaving,
+  cleanupBlocked,
+  unownedByProject,
+  lastTrash,
+  isRestoring,
   onSave,
   onOpenArchive,
+  onOpenFiles,
+  onTrashProject,
+  onUndoTrash,
 }: ProjectStoragePanelProps) {
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string>();
@@ -101,6 +115,18 @@ export function ProjectStoragePanel({
 
   return (
     <section className="project-storage">
+      {lastTrash ? (
+        <div className="project-undo-banner" role="status">
+          <div>
+            <RotateCcw size={16} />
+            <span><strong>{lastTrash.name}</strong> vừa được chuyển vào thùng rác · {formatBytes(lastTrash.bytes)} · {lastTrash.count.toLocaleString('vi-VN')} file</span>
+          </div>
+          <button type="button" disabled={isRestoring} onClick={onUndoTrash}>
+            {isRestoring ? 'Đang khôi phục…' : 'Khôi phục project'}
+          </button>
+        </div>
+      ) : null}
+
       <div className="project-storage__summary">
         <div>
           <span>Project đã quản lý</span>
@@ -173,6 +199,12 @@ export function ProjectStoragePanel({
             const archiveSummary = archiveByProject.get(entry.folder.id);
             const canArchiveReview = Boolean(entry.tagged && entry.status !== 'active' && archiveSummary);
             const StatusIcon = entry.status ? statusIcon[entry.status] : FolderKanban;
+            const canTrashWhole = Boolean(
+              !cleanupBlocked
+              && entry.folder.ownedByMe !== false
+              && entry.folder.capabilities?.canTrash !== false
+              && (unownedByProject.get(entry.folder.id) ?? 0) === 0
+            );
             return (
               <article className={`project-row${entry.tagged ? ' is-tagged' : ''}`} key={entry.folder.id}>
                 <div className="project-row__main">
@@ -201,6 +233,9 @@ export function ProjectStoragePanel({
                 </div>
 
                 <div className="project-row__actions">
+                  <button className="project-edit" type="button" onClick={() => onOpenFiles(entry)}>
+                    Xem file <ChevronRight size={14} />
+                  </button>
                   {canArchiveReview ? (
                     <button className="project-review" type="button" onClick={() => onOpenArchive(entry.folder.id)}>
                       Review archive{archiveSummary && archiveSummary.safeRecoverableBytes > 0n ? ` · ${formatBytes(archiveSummary.safeRecoverableBytes)}` : ''}
@@ -209,6 +244,19 @@ export function ProjectStoragePanel({
                   <button className="project-edit" type="button" onClick={() => startEdit(entry)}>
                     <Pencil size={15} /> {entry.tagged ? 'Sửa' : 'Thiết lập'}
                   </button>
+                  {entry.tagged && entry.status && entry.status !== 'active' ? (
+                    <button
+                      className="project-edit is-danger"
+                      type="button"
+                      disabled={!canTrashWhole}
+                      title={(unownedByProject.get(entry.folder.id) ?? 0) > 0
+                        ? 'Project có file không thuộc sở hữu tài khoản này, hãy dọn theo từng file.'
+                        : 'Chuyển cả folder project vào thùng rác'}
+                      onClick={() => onTrashProject(entry)}
+                    >
+                      <Trash2 size={14} /> Chuyển vào thùng rác
+                    </button>
+                  ) : null}
                 </div>
 
                 {editing ? (

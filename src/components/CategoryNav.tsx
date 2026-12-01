@@ -1,43 +1,41 @@
-import { Archive, Files, FolderOpen, HardDrive, LayoutDashboard } from 'lucide-react';
-import type { CategoryId, ClassifiedFile } from '../types';
+import { formatBytes } from '../lib/format';
+import type { CategoryStats } from '../lib/classify';
+import type { CategoryId } from '../types';
 
 type CategoryNavProps = {
   active: CategoryId;
-  files: ClassifiedFile[];
+  stats: CategoryStats;
   onChange: (category: CategoryId) => void;
 };
 
-const items: { id: CategoryId; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: 'overview', label: 'Tất cả đề xuất', icon: LayoutDashboard },
-  { id: 'large', label: 'File lớn', icon: HardDrive },
-  { id: 'duplicate', label: 'Bản trùng', icon: Files },
-  { id: 'old', label: 'Lâu không dùng', icon: Archive },
-  { id: 'empty', label: 'Folder rỗng', icon: FolderOpen },
+const items: { id: CategoryId; label: string }[] = [
+  { id: 'overview', label: 'Tất cả' },
+  { id: 'duplicate', label: 'Bản trùng' },
+  { id: 'large', label: 'File lớn' },
+  { id: 'old', label: 'Lâu không mở' },
+  { id: 'empty', label: 'Folder rỗng' },
 ];
 
-export function CategoryNav({ active, files, onChange }: CategoryNavProps) {
+export function CategoryNav({ active, stats, onChange }: CategoryNavProps) {
   return (
-    <nav className="category-nav" aria-label="Nhóm đề xuất">
+    <div className="category-tabs" role="group" aria-label="Nhóm cần dọn">
       {items.map((item) => {
-        const category = item.id;
-        const count = category === 'overview'
-          ? files.filter((file) => file.categories.length > 0).length
-          : files.filter((file) => file.categories.includes(category)).length;
-        const Icon = item.icon;
+        const { count, bytes } = stats[item.id];
+        const isActive = active === item.id;
         return (
           <button
             key={item.id}
-            className={active === item.id ? 'category-nav__item is-active' : 'category-nav__item'}
             type="button"
+            className={isActive ? 'category-tab is-active' : 'category-tab'}
+            aria-pressed={isActive}
             onClick={() => onChange(item.id)}
-            aria-current={active === item.id ? 'page' : undefined}
           >
-            <Icon size={18} />
-            <span>{item.label}</span>
-            <b>{count}</b>
+            <span className="category-tab__label">{item.label}</span>
+            <strong>{item.id === 'empty' ? `${count.toLocaleString('vi-VN')} folder` : formatBytes(bytes)}</strong>
+            <small>{item.id === 'empty' ? 'không chứa gì' : `${count.toLocaleString('vi-VN')} file`}</small>
           </button>
         );
       })}
-    </nav>
+    </div>
   );
 }

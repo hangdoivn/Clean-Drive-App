@@ -359,6 +359,14 @@ export function restoreFilesFromTrash(
   return setTrashState(files, false, onProgress);
 }
 
+/**
+ * Permanently deletes every file in the signed-in user's Drive trash
+ * (files.emptyTrash). Irreversible: callers must confirm with the user first.
+ */
+export async function emptyTrash(): Promise<void> {
+  const token = await requestAccessToken(WRITE_SCOPE);
+  await withBackoff(() => driveFetch<void>('/files/trash', token, { method: 'DELETE' }));
+}
 
 export async function updateProjectFolderMetadata(
   folderId: string,
