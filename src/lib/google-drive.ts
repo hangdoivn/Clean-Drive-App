@@ -270,19 +270,37 @@ async function withBackoff<T>(operation: () => Promise<T>, maxAttempts = 4): Pro
 
 /** Drive allows only a few writes per second per user; a small pool plus backoff stays under it. */
 const TRASH_CONCURRENCY = 4;
+/** Rough pace of the pool above, used to ask for a token that outlives the batch. */
+const ESTIMATED_WRITES_PER_SECOND = 4;
+/** Google access tokens live one hour; never ask for more than that. */
+const MAX_TOKEN_VALIDITY_MS = 55 * 60_000;
+
+export type TrashBatchResult = {
+  succeeded: string[];
+  failed: { id: string; message: string }[];
+  /** Not done because the Google session expired mid-batch: run these again after signing in. */
+  pending: DriveFile[];
+};
 
 async function setTrashState(
   files: DriveFile[],
   trashed: boolean,
   onProgress: (completed: number) => void,
-): Promise<{ succeeded: string[]; failed: { id: string; message: string }[] }> {
-  const token = await requestAccessToken(WRITE_SCOPE);
+): Promise<TrashBatchResult> {
+  // Asked for while the user's click still allows a sign-in popup, so a batch that fits in the
+  // hour never runs into an expired token.
+  const expectedMs = (files.length / ESTIMATED_WRITES_PER_SECOND) * 1000 + 5 * 60_000;
+  const token = await requestAccessToken(WRITE_SCOPE, undefined, 'interactive', {
+    minValidMs: Math.min(expectedMs, MAX_TOKEN_VALIDITY_MS),
+  });
   const succeeded: string[] = [];
   const failed: { id: string; message: string }[] = [];
+  const pending: DriveFile[] = [];
   let next = 0;
+  let expired = false;
 
   const worker = async () => {
-    while (next < files.length) {
+    while (!expired && next < files.length) {
       const file = files[next];
       next += 1;
       try {
@@ -293,19 +311,23 @@ async function setTrashState(
         succeeded.push(file.id);
       } catch (error) {
         if (isUnauthorized(error)) {
-          // The token died mid-batch: forget it so "thử lại" asks Google for a fresh one.
-          forgetToken(token);
-          failed.push({ id: file.id, message: 'Phiên Google đã hết hạn. Hãy thử lại.' });
-        } else {
-          failed.push({ id: file.id, message: error instanceof Error ? error.message : 'Lỗi không xác định' });
+          // The session ran out: stop here and hand the rest back instead of failing every file.
+          expired = true;
+          pending.push(file);
+          continue;
         }
+        failed.push({ id: file.id, message: error instanceof Error ? error.message : 'Lỗi không xác định' });
       }
       onProgress(succeeded.length + failed.length);
     }
   };
 
   await Promise.all(Array.from({ length: Math.min(TRASH_CONCURRENCY, files.length) }, worker));
-  return { succeeded, failed };
+  if (expired) {
+    forgetToken(token);
+    pending.push(...files.slice(next));
+  }
+  return { succeeded, failed, pending };
 }
 
 export function moveFilesToTrash(

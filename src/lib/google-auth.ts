@@ -73,8 +73,8 @@ function storage(kind: 'local' | 'session'): Storage | undefined {
 }
 
 /** A full-drive token also satisfies metadata reads. */
-export function tokenCovers(token: StoredToken, scope: string, now = Date.now()): boolean {
-  if (token.expiresAt <= now + EXPIRY_MARGIN_MS) return false;
+export function tokenCovers(token: StoredToken, scope: string, now = Date.now(), minValidMs = EXPIRY_MARGIN_MS): boolean {
+  if (token.expiresAt <= now + Math.max(EXPIRY_MARGIN_MS, minValidMs)) return false;
   return token.scopes.includes(scope) || (scope === READ_SCOPE && token.scopes.includes(WRITE_SCOPE));
 }
 
@@ -120,8 +120,9 @@ export function rememberToken(token: StoredToken) {
   persist();
 }
 
-export function findToken(scope: string): StoredToken | undefined {
-  return liveTokens().find((token) => tokenCovers(token, scope));
+export function findToken(scope: string, minValidMs = EXPIRY_MARGIN_MS): StoredToken | undefined {
+  const now = Date.now();
+  return liveTokens().find((token) => tokenCovers(token, scope, now, minValidMs));
 }
 
 /** Drop a token Google rejected (revoked or expired early) so the next call asks for a new one. */
@@ -320,8 +321,12 @@ export async function requestAccessToken(
   scope: string,
   loginHint?: string,
   mode: 'interactive' | 'silent' = 'interactive',
+  /** Ask for a new token unless the cached one stays valid this long (e.g. for a long batch). */
+  options: { minValidMs?: number } = {},
 ): Promise<string> {
-  const existing = findToken(scope);
+  // In the installed app a fresh token means leaving the page, so there any usable token is
+  // used and a batch that outlives it pauses instead (see setTrashState).
+  const existing = findToken(scope, isStandalone() ? undefined : options.minValidMs);
   if (existing) return existing.token;
 
   if (isStandalone()) {

@@ -211,6 +211,8 @@ export function CleanDriveApp() {
     bytes: bigint;
   }>();
   const [isRestoringProjects, setIsRestoringProjects] = useState(false);
+  // A cleanup the Google session interrupted: what is left, ready for "Tiếp tục chuyển".
+  const [projectResume, setProjectResume] = useState<{ plan: CleanupPlan; items: DriveFile[]; names: string[] }>();
   const [isRestoring, setIsRestoring] = useState(false);
   const [accessAudits, setAccessAudits] = useState<Record<string, AccessAuditResult>>({});
   const [isAuditingAccess, setIsAuditingAccess] = useState(false);
@@ -680,7 +682,7 @@ export function CleanDriveApp() {
       setSnapshot(nextSnapshot);
       patchDriveIndex(nextSnapshot, [], result.succeeded).catch(() => undefined);
       setLastTrashBatch(succeededFiles);
-      setCleanFailedCount(result.failed.length);
+      setCleanFailedCount(result.failed.length + result.pending.length);
       if (result.succeeded.length) {
         recordActivity({
           type: 'cleanup',
@@ -692,7 +694,11 @@ export function CleanDriveApp() {
           bytes: sumBytes(succeededFiles).toString(),
         });
       }
-      setSelectedIds(new Set(result.failed.map((item) => item.id)));
+      // What did not go stays selected, so one more click finishes the job.
+      setSelectedIds(new Set([...result.failed.map((item) => item.id), ...result.pending.map((item) => item.id)]));
+      if (result.pending.length) {
+        setMessage(`Phiên Google đã hết hạn giữa chừng. Đã chuyển ${result.succeeded.length.toLocaleString('vi-VN')} file; ${result.pending.length.toLocaleString('vi-VN')} file còn lại vẫn đang được chọn, bấm “Chuyển vào thùng rác” để làm tiếp.`);
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể hoàn tất thao tác dọn.');
     } finally {
@@ -727,7 +733,9 @@ export function CleanDriveApp() {
           count: result.succeeded.length,
         });
       }
-      if (result.failed.length) {
+      if (result.pending.length) {
+        setMessage(`Phiên Google đã hết hạn giữa chừng. Bấm Hoàn tác lần nữa để khôi phục nốt ${result.pending.length.toLocaleString('vi-VN')} file.`);
+      } else if (result.failed.length) {
         setMessage(`${result.failed.length} file chưa khôi phục được. Clean giữ nút khôi phục để bạn thử lại.`);
       }
     } catch (error) {
@@ -795,20 +803,17 @@ export function CleanDriveApp() {
     })
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
-  const handleConfirmedProjectCleanup = async () => {
-    const plan = cleanupPlan;
-    setCleanupPlan(undefined);
-    if (!plan || cleanupBlocked || !plan.items.length) return;
-    const chosenNames = chosenProjectFolders().map((folder) => folder.name);
-
+  /** Trash (part of) a plan; a later "Tiếp tục chuyển" run adds to the same undo batch. */
+  const runProjectCleanup = async (plan: CleanupPlan, items: DriveFile[], names: string[], continuing: boolean) => {
     setIsCleaningProjects(true);
-    setProjectProgress({ done: 0, total: plan.items.length });
+    setProjectProgress({ done: 0, total: items.length });
     setMessage(undefined);
     setNotice(undefined);
-    setLastProjectBatch(undefined);
+    setProjectResume(undefined);
+    if (!continuing) setLastProjectBatch(undefined);
 
     try {
-      const result = await moveFilesToTrash(plan.items, (done) => setProjectProgress({ done, total: plan.items.length }));
+      const result = await moveFilesToTrash(items, (done) => setProjectProgress({ done, total: items.length }));
       const trashedRoots = new Set(result.succeeded);
       const removed = plan.removed.filter((file) => trashedRoots.has(plan.rootOf.get(file.id) ?? ''));
       const removedIds = new Set(removed.map((file) => file.id));
@@ -821,22 +826,30 @@ export function CleanDriveApp() {
       }, bytes);
       setSnapshot(nextSnapshot);
       patchDriveIndex(nextSnapshot, [], [...removedIds]).catch(() => undefined);
-      setLastProjectBatch({
-        items: plan.items.filter((item) => trashedRoots.has(item.id)),
-        removed,
-        rootOf: plan.rootOf,
-        fileCount: removedFiles.length,
-        bytes,
+      setLastProjectBatch((previous) => {
+        const base = continuing ? previous : undefined;
+        return {
+          items: [...(base?.items ?? []), ...items.filter((item) => trashedRoots.has(item.id))],
+          removed: [...(base?.removed ?? []), ...removed],
+          rootOf: plan.rootOf,
+          fileCount: (base?.fileCount ?? 0) + removedFiles.length,
+          bytes: (base?.bytes ?? 0n) + bytes,
+        };
       });
-      setProjectSelected(new Set());
       if (removedFiles.length) {
         recordActivity({
           type: 'cleanup',
-          title: 'Đã dọn folder của dự án',
-          detail: chosenNames.slice(0, 5).join(', ') + (chosenNames.length > 5 ? ` và ${chosenNames.length - 5} folder khác` : ''),
+          title: continuing ? 'Đã dọn tiếp folder của dự án' : 'Đã dọn folder của dự án',
+          detail: names.slice(0, 5).join(', ') + (names.length > 5 ? ` và ${names.length - 5} folder khác` : ''),
           count: removedFiles.length,
           bytes: bytes.toString(),
         });
+      }
+      if (result.pending.length) {
+        // Keep the plan and the ticks: one tap on "Tiếp tục chuyển" signs in again and finishes.
+        setProjectResume({ plan, items: result.pending, names });
+      } else {
+        setProjectSelected(new Set());
       }
       if (result.failed.length) {
         setMessage(`${result.failed.length.toLocaleString('vi-VN')} mục chưa chuyển được vào thùng rác (${result.failed[0].message}). Bạn có thể chọn lại và thử lần nữa.`);
@@ -846,6 +859,19 @@ export function CleanDriveApp() {
     } finally {
       setIsCleaningProjects(false);
     }
+  };
+
+  const handleConfirmedProjectCleanup = async () => {
+    const plan = cleanupPlan;
+    setCleanupPlan(undefined);
+    if (!plan || cleanupBlocked || !plan.items.length) return;
+    await runProjectCleanup(plan, plan.items, chosenProjectFolders().map((folder) => folder.name), false);
+  };
+
+  const handleResumeProjectCleanup = async () => {
+    const resume = projectResume;
+    if (!resume || isMutating) return;
+    await runProjectCleanup(resume.plan, resume.items, resume.names, true);
   };
 
   const handleUndoProjectCleanup = async () => {
@@ -873,7 +899,11 @@ export function CleanDriveApp() {
           bytes: sumBytes(restoredFiles).toString(),
         });
       }
-      if (result.failed.length) setMessage(`${result.failed.length} mục chưa khôi phục được. Bấm Hoàn tác để thử lại.`);
+      if (result.pending.length) {
+        setMessage(`Phiên Google đã hết hạn giữa chừng. Bấm Hoàn tác lần nữa để khôi phục nốt ${result.pending.length.toLocaleString('vi-VN')} mục.`);
+      } else if (result.failed.length) {
+        setMessage(`${result.failed.length} mục chưa khôi phục được. Bấm Hoàn tác để thử lại.`);
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không thể khôi phục file.');
     } finally {
@@ -1230,6 +1260,12 @@ export function CleanDriveApp() {
               progress={projectProgress.done}
               progressTotal={projectProgress.total}
               lastTrash={lastProjectBatch}
+              resume={projectResume ? { remaining: projectResume.items.length, done: lastProjectBatch?.fileCount ?? 0 } : undefined}
+              onResume={handleResumeProjectCleanup}
+              onStopResume={() => {
+                setProjectResume(undefined);
+                setProjectSelected(new Set());
+              }}
               isRestoring={isRestoringProjects}
               isSavingStatus={isSavingProject}
               onToggle={toggleProjectFolder}
