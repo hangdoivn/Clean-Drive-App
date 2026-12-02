@@ -2261,6 +2261,47 @@ a.hub-card:hover {
   .project-row__actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
 
+/* RAW by project */
+.raw-panel { display: grid; gap: 12px; }
+.raw-panel__head h2 { margin: 0 0 4px; color: #111827; font-size: 1.25rem; font-weight: 760; letter-spacing: -0.025em; }
+.raw-panel__head p { max-width: 82ch; margin: 0; color: var(--muted); font-size: 0.875rem; line-height: 1.55; }
+.raw-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 0.875rem; }
+.raw-crumbs span { display: inline-flex; align-items: center; gap: 2px; color: #98a1af; }
+.raw-crumbs button { padding: 4px 6px; color: var(--blue); border: 0; border-radius: 6px; background: none; font-weight: 650; }
+.raw-crumbs button:hover { background: var(--soft-blue); }
+.raw-crumbs button[aria-current="page"] { color: var(--ink); font-weight: 740; }
+.raw-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.raw-toolbar p { margin: 0; color: var(--muted); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.raw-toolbar strong { color: var(--ink); }
+.raw-sort { display: inline-flex; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: #f3f5f8; }
+.raw-sort button { min-height: 32px; padding: 0 12px; color: var(--muted); border: 0; border-radius: 8px; background: transparent; font-size: 0.8125rem; font-weight: 700; }
+.raw-sort button[aria-pressed="true"] { color: var(--blue-dark); background: #fff; box-shadow: 0 1px 4px rgba(30, 45, 70, 0.08); }
+.raw-list { overflow: hidden; border: 1px solid rgba(224, 230, 239, 0.9); border-radius: 16px; background: var(--surface); }
+.raw-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(150px, auto); align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid #edf0f5; }
+.raw-row:last-child { border-bottom: 0; }
+.raw-row.is-selected { background: #f5f8ff; }
+.raw-row input[type="checkbox"] { width: 18px; height: 18px; justify-self: center; }
+.raw-row__main { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 6px 4px; color: var(--ink); border: 0; border-radius: 10px; background: none; text-align: left; }
+.raw-row__main:not(:disabled):hover { background: #f6f8fb; }
+.raw-row__main:disabled { cursor: default; }
+.raw-row__main > svg:first-child { flex: 0 0 auto; color: #6b7fa8; }
+.raw-row__main > span { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.raw-row__main strong { overflow: hidden; font-size: 0.9375rem; font-weight: 720; text-overflow: ellipsis; white-space: nowrap; }
+.raw-row__main small { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.raw-row__main small b { color: #344054; font-weight: 700; }
+.raw-row__main small b.is-recent { color: var(--warn); }
+.raw-row__chevron { flex: 0 0 auto; color: #98a1af; }
+.raw-row__size { display: grid; justify-items: end; gap: 1px; text-align: right; font-variant-numeric: tabular-nums; }
+.raw-row__size strong { color: var(--ink); font-size: 0.9375rem; font-weight: 760; }
+.raw-row__size small { color: var(--muted); font-size: 0.78rem; }
+.raw-row__size small.is-locked { color: #8a6a2f; }
+.raw-dialog__folders { display: grid; gap: 6px; max-height: 220px; margin: 0 0 14px; padding: 10px 12px; overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: 12px; background: #fafbfc; }
+.raw-dialog__folders li { display: grid; gap: 1px; font-size: 0.8125rem; }
+.raw-dialog__folders strong { color: var(--ink); }
+.raw-dialog__folders span, .raw-dialog__folders .is-more { color: var(--muted); }
+.raw-dialog > p { margin: 0 0 10px !important; }
+.raw-dialog__locked { color: #8a6a2f !important; }
+
 /* Install nudge (phones, until installed or dismissed) */
 .install-hint { display: flex; align-items: center; gap: 12px; margin: -6px 0 20px; padding: 12px 12px 12px 14px; border: 1px solid #d6e1fb; border-radius: 14px; background: #f5f8ff; }
 .install-hint img { flex: 0 0 auto; border-radius: 10px; }
@@ -2282,6 +2323,13 @@ a.hub-card:hover {
 @media (max-width: 680px) {
   .project-row { grid-template-columns: 1fr auto; }
   .project-row__actions { grid-column: 1 / -1; grid-row: auto; flex-direction: row; }
+}
+
+@media (max-width: 680px) {
+  .raw-row { grid-template-columns: 24px minmax(0, 1fr); gap: 4px 10px; padding: 10px 12px; }
+  .raw-row__size { grid-column: 2; justify-items: start; padding-left: 34px; text-align: left; }
+  .raw-toolbar { align-items: stretch; flex-direction: column; }
+  .raw-sort { align-self: flex-start; }
 }
 
 @media (max-width: 680px) {

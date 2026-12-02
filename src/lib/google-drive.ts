@@ -268,6 +268,9 @@ async function withBackoff<T>(operation: () => Promise<T>, maxAttempts = 4): Pro
   throw lastError;
 }
 
+/** Drive allows only a few writes per second per user; a small pool plus backoff stays under it. */
+const TRASH_CONCURRENCY = 4;
+
 async function setTrashState(
   files: DriveFile[],
   trashed: boolean,
@@ -276,26 +279,32 @@ async function setTrashState(
   const token = await requestAccessToken(WRITE_SCOPE);
   const succeeded: string[] = [];
   const failed: { id: string; message: string }[] = [];
+  let next = 0;
 
-  for (const file of files) {
-    try {
-      await withBackoff(() => driveFetch(`/files/${encodeURIComponent(file.id)}?fields=id,trashed&supportsAllDrives=true`, token, {
-        method: 'PATCH',
-        body: JSON.stringify({ trashed }),
-      }));
-      succeeded.push(file.id);
-    } catch (error) {
-      if (isUnauthorized(error)) {
-        // The token died mid-batch: forget it so "thử lại" asks Google for a fresh one.
-        forgetToken(token);
-        failed.push({ id: file.id, message: 'Phiên Google đã hết hạn. Hãy thử lại.' });
-      } else {
-        failed.push({ id: file.id, message: error instanceof Error ? error.message : 'Lỗi không xác định' });
+  const worker = async () => {
+    while (next < files.length) {
+      const file = files[next];
+      next += 1;
+      try {
+        await withBackoff(() => driveFetch(`/files/${encodeURIComponent(file.id)}?fields=id,trashed&supportsAllDrives=true`, token, {
+          method: 'PATCH',
+          body: JSON.stringify({ trashed }),
+        }), 6);
+        succeeded.push(file.id);
+      } catch (error) {
+        if (isUnauthorized(error)) {
+          // The token died mid-batch: forget it so "thử lại" asks Google for a fresh one.
+          forgetToken(token);
+          failed.push({ id: file.id, message: 'Phiên Google đã hết hạn. Hãy thử lại.' });
+        } else {
+          failed.push({ id: file.id, message: error instanceof Error ? error.message : 'Lỗi không xác định' });
+        }
       }
+      onProgress(succeeded.length + failed.length);
     }
-    onProgress(succeeded.length + failed.length);
-  }
+  };
 
+  await Promise.all(Array.from({ length: Math.min(TRASH_CONCURRENCY, files.length) }, worker));
   return { succeeded, failed };
 }
 

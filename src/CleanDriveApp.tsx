@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Aperture,
   ArrowRight,
   CheckCircle2,
   Cloud,
@@ -22,6 +23,9 @@ import { DriveFastBoot } from './components/DriveFastBoot';
 import { StorageSummary } from './components/StorageSummary';
 import { ScanProgress } from './components/ScanProgress';
 import { InstallHint } from './components/InstallHint';
+import { RawProjectsPanel } from './components/RawProjectsPanel';
+import { RawCleanupDialog } from './components/RawCleanupDialog';
+import { buildRawTree, isRawFile, planRawCleanup, type RawCleanupPlan } from './lib/raw-cleanup';
 import { describeAuthError, forgetAllTokens, takeRedirectOutcome } from './lib/google-auth';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FileTable } from './components/FileTable';
@@ -189,7 +193,7 @@ function byCleanableThenSize(a: ClassifiedFile, b: ClassifiedFile): number {
 
 export function CleanDriveApp() {
   const [snapshot, setSnapshot] = useState<DriveSnapshot>(EMPTY_SNAPSHOT);
-  const [mode, setMode] = useState<'cleanup' | 'projects' | 'access' | 'activity'>('cleanup');
+  const [mode, setMode] = useState<'cleanup' | 'raw' | 'projects' | 'access' | 'activity'>('cleanup');
   const [isSavingProject, setIsSavingProject] = useState(false);
   const [projectFilterId, setProjectFilterId] = useState<string>();
   const [folderFilterId, setFolderFilterId] = useState<string>();
@@ -221,6 +225,19 @@ export function CleanDriveApp() {
   const [scanAccount, setScanAccount] = useState<DriveAccount>();
   const scanAccountRef = useRef<DriveAccount | undefined>(undefined);
   const [lastTrashBatch, setLastTrashBatch] = useState<DriveFile[]>([]);
+  // RAW by project: chosen folders, the plan waiting for confirmation, and what can be undone.
+  const [rawSelected, setRawSelected] = useState<Set<string>>(new Set());
+  const [rawPlan, setRawPlan] = useState<RawCleanupPlan>();
+  const [isCleaningRaw, setIsCleaningRaw] = useState(false);
+  const [rawProgress, setRawProgress] = useState({ done: 0, total: 0 });
+  const [lastRawTrash, setLastRawTrash] = useState<{
+    items: DriveFile[];
+    removed: DriveFile[];
+    rootOf: Map<string, string>;
+    rawCount: number;
+    rawBytes: bigint;
+  }>();
+  const [isRestoringRaw, setIsRestoringRaw] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
   const [accessAudits, setAccessAudits] = useState<Record<string, AccessAuditResult>>({});
   const [isAuditingAccess, setIsAuditingAccess] = useState(false);
@@ -407,12 +424,41 @@ export function CleanDriveApp() {
     && classifiedFiles.length === 0;
   const isBootRestoring = bootState === 'restoring';
   const isInitialSync = scanState === 'scanning' && !hasDriveData;
-  const cleanupBlocked = !hasDriveData || isBootRestoring || scanState === 'scanning' || snapshot.incompleteSearch || isCached;
+  // Every write builds its next snapshot from the one it started with, so writes run one at a
+  // time: while one is in flight, other cleanups, undos, project edits and syncs wait.
+  const isMutating = isCleaning
+    || isRestoring
+    || isCleaningRaw
+    || isRestoringRaw
+    || isTrashingProject
+    || isRestoringProject
+    || isEmptyingTrash
+    || isSavingProject;
+  const cleanupBlocked = !hasDriveData
+    || isBootRestoring
+    || scanState === 'scanning'
+    || snapshot.incompleteSearch
+    || isCached
+    || isMutating;
+  const blockedReason = scanState === 'scanning'
+    ? 'Đang đồng bộ Drive, thao tác dọn tạm khoá.'
+    : isMutating
+      ? 'Đang chuyển hoặc khôi phục file, chờ xong rồi hãy dọn tiếp.'
+      : isCached
+        ? 'Đang xem dữ liệu lưu trên máy. Bấm “Kết nối lại Drive” ở góc trên để dọn.'
+        : snapshot.incompleteSearch
+          ? 'Lần quét chưa đầy đủ nên thao tác dọn đang khoá. Hãy đồng bộ lại.'
+          : undefined;
   const selectedFiles = classifiedFiles.filter((file) => selectedIds.has(file.id) && isCleanupCandidate(file));
   const suggestionFiles = classifiedFiles.filter(isCleanupCandidate);
   const potentialSavings = totalBytes(suggestionFiles);
   const mediaFootprint = useMemo(() => storageByKind(classifiedFiles).slice(0, 4), [classifiedFiles]);
   const projectStorage = useMemo(() => buildProjectStorage(effectiveFiles), [effectiveFiles]);
+  // Built only while the RAW tab is open: it walks every file's folder chain.
+  const rawTree = useMemo(
+    () => (mode === 'raw' ? buildRawTree(deferredSnapshotFiles) : undefined),
+    [mode, deferredSnapshotFiles],
+  );
   const projectCleanup = useMemo(() => {
     const grouped = new Map<string, { count: number; bytes: bigint }>();
     for (const file of classifiedFiles) {
@@ -456,10 +502,7 @@ export function CleanDriveApp() {
     && !isBootRestoring
     && (scanState !== 'scanning' || previewingScan)
     && autoReconnectState !== 'running'
-    && !isCleaning
-    && !isRestoring
-    && !isTrashingProject
-    && !isRestoringProject
+    && !isMutating
     && trashUsage > 0n;
 
   useEffect(() => {
@@ -510,6 +553,7 @@ export function CleanDriveApp() {
   };
 
   const handleScan = async () => {
+    if (isMutating) return;
     setAutoReconnectState('idle');
     setScanState('scanning');
     setScanCount(0);
@@ -575,7 +619,7 @@ export function CleanDriveApp() {
 
 
   const handleFullReindex = async () => {
-    if (scanState === 'scanning') return;
+    if (scanState === 'scanning' || isMutating) return;
     setScanState('scanning');
     setScanCount(0);
     setMessage(undefined);
@@ -718,7 +762,7 @@ export function CleanDriveApp() {
   };
 
   const handleUndo = async () => {
-    if (!lastTrashBatch.length || isRestoring) return;
+    if (!lastTrashBatch.length || isMutating) return;
     setIsRestoring(true);
     setMessage(undefined);
 
@@ -780,6 +824,7 @@ export function CleanDriveApp() {
       // Nothing left in the trash to restore from.
       setLastTrashBatch([]);
       setLastProjectTrash(undefined);
+      setLastRawTrash(undefined);
       recordActivity({
         type: 'cleanup',
         title: 'Đã dọn sạch thùng rác',
@@ -792,6 +837,113 @@ export function CleanDriveApp() {
     } finally {
       setIsEmptyingTrash(false);
       setShowEmptyTrash(false);
+    }
+  };
+
+  const toggleRawFolder = (folderId: string) => {
+    setRawSelected((current) => {
+      const next = new Set(current);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  };
+
+  const rawChosenFolders = () => [...rawSelected]
+    .map((id) => {
+      const stats = rawTree?.folders.get(id);
+      const folder = snapshot.files.find((item) => item.id === id);
+      return stats && folder
+        ? { id, name: folder.name, rawBytes: stats.rawBytes, lastModified: stats.lastModified }
+        : undefined;
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  const handleConfirmedRawCleanup = async () => {
+    const plan = rawPlan;
+    setRawPlan(undefined);
+    if (!plan || cleanupBlocked || !plan.items.length) return;
+    const chosenNames = rawChosenFolders().map((folder) => folder.name);
+
+    setIsCleaningRaw(true);
+    setRawProgress({ done: 0, total: plan.items.length });
+    setMessage(undefined);
+    setNotice(undefined);
+    setLastRawTrash(undefined);
+
+    try {
+      const result = await moveFilesToTrash(plan.items, (done) => setRawProgress({ done, total: plan.items.length }));
+      const trashedRoots = new Set(result.succeeded);
+      const removed = plan.removed.filter((file) => trashedRoots.has(plan.rootOf.get(file.id) ?? ''));
+      const removedIds = new Set(removed.map((file) => file.id));
+      const removedFiles = removed.filter((file) => file.mimeType !== 'application/vnd.google-apps.folder');
+      const rawRemoved = removedFiles.filter(isRawFile);
+      const rawBytes = sumBytes(rawRemoved);
+
+      const nextSnapshot = withTrashDelta({
+        ...snapshot,
+        files: snapshot.files.filter((file) => !removedIds.has(file.id)),
+      }, sumBytes(removedFiles));
+      setSnapshot(nextSnapshot);
+      patchDriveIndex(nextSnapshot, [], [...removedIds]).catch(() => undefined);
+      setLastRawTrash({
+        items: plan.items.filter((item) => trashedRoots.has(item.id)),
+        removed,
+        rootOf: plan.rootOf,
+        rawCount: rawRemoved.length,
+        rawBytes,
+      });
+      setRawSelected(new Set());
+      if (rawRemoved.length) {
+        recordActivity({
+          type: 'cleanup',
+          title: 'Đã chuyển RAW của dự án cũ vào thùng rác',
+          detail: chosenNames.slice(0, 5).join(', ') + (chosenNames.length > 5 ? ` và ${chosenNames.length - 5} folder khác` : ''),
+          count: rawRemoved.length,
+          bytes: rawBytes.toString(),
+        });
+      }
+      if (result.failed.length) {
+        setMessage(`${result.failed.length.toLocaleString('vi-VN')} mục chưa chuyển được vào thùng rác (${result.failed[0].message}). Bạn có thể chọn lại và thử lần nữa.`);
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Không thể chuyển RAW vào thùng rác.');
+    } finally {
+      setIsCleaningRaw(false);
+    }
+  };
+
+  const handleUndoRaw = async () => {
+    const batch = lastRawTrash;
+    if (!batch || isMutating) return;
+    setIsRestoringRaw(true);
+    setMessage(undefined);
+    try {
+      const result = await restoreFilesFromTrash(batch.items, () => undefined);
+      const restoredRoots = new Set(result.succeeded);
+      const existing = new Set(snapshot.files.map((file) => file.id));
+      const restored = batch.removed.filter((file) => restoredRoots.has(batch.rootOf.get(file.id) ?? '') && !existing.has(file.id));
+      const nextSnapshot = withTrashDelta(
+        { ...snapshot, files: [...snapshot.files, ...restored] },
+        -sumBytes(restored.filter((file) => file.mimeType !== 'application/vnd.google-apps.folder')),
+      );
+      setSnapshot(nextSnapshot);
+      patchDriveIndex(nextSnapshot, restored, []).catch(() => undefined);
+      const remaining = batch.items.filter((item) => !restoredRoots.has(item.id));
+      setLastRawTrash(remaining.length ? { ...batch, items: remaining } : undefined);
+      if (result.succeeded.length) {
+        recordActivity({
+          type: 'restore',
+          title: 'Đã khôi phục RAW khỏi thùng rác',
+          detail: result.failed.length ? `${result.failed.length} mục chưa khôi phục được.` : 'Khôi phục thành công.',
+          count: restored.length,
+        });
+      }
+      if (result.failed.length) setMessage(`${result.failed.length} mục chưa khôi phục được. Bấm Hoàn tác để thử lại.`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Không thể khôi phục RAW.');
+    } finally {
+      setIsRestoringRaw(false);
     }
   };
 
@@ -878,7 +1030,7 @@ export function CleanDriveApp() {
   };
 
   const handleUndoProjectTrash = async () => {
-    if (!lastProjectTrash || isRestoringProject) return;
+    if (!lastProjectTrash || isMutating) return;
 
     const { project, files } = lastProjectTrash;
     const rootFolder = files.find((file) => file.id === project.folder.id) ?? project.folder;
@@ -996,6 +1148,10 @@ export function CleanDriveApp() {
 
   const handleSaveProject = async (folderId: string, metadata: ProjectMetadataInput) => {
     const appProperties = projectAppProperties(metadata);
+    if (isMutating) {
+      setMessage('Đang chuyển hoặc khôi phục file, chờ xong rồi hãy lưu dự án.');
+      throw new Error('Đang có thao tác khác với Google Drive.');
+    }
     if (!hasDriveData || isCached) {
       setMessage('Hãy kết nối và đồng bộ Google Drive trước khi thay đổi metadata project.');
       throw new Error(!hasDriveData ? 'Google Drive chưa được kết nối.' : 'Drive đang ở chế độ cache.');
@@ -1084,7 +1240,7 @@ export function CleanDriveApp() {
                       ? 'Cần kết nối lại'
                       : 'Drive đã đồng bộ'}
           </span>
-          <button className="connect-button" type="button" onClick={handleScan} disabled={isBootRestoring || autoReconnectState === 'running' || scanState === 'scanning'}>
+          <button className="connect-button" type="button" onClick={handleScan} disabled={isBootRestoring || autoReconnectState === 'running' || scanState === 'scanning' || isMutating}>
             {autoReconnectState === 'running' || scanState === 'scanning' ? <RefreshCw className="spin" size={17} /> : <Cloud size={17} />}
             {isBootRestoring
               ? 'Đang khôi phục'
@@ -1113,6 +1269,9 @@ export function CleanDriveApp() {
         <nav className="clean-mode-tabs" aria-label="Khu vực Clean Drive">
           <button type="button" className={mode === 'cleanup' ? 'is-active' : ''} onClick={() => setMode('cleanup')}>
             <WandSparkles size={16} /> Dọn dẹp
+          </button>
+          <button type="button" className={mode === 'raw' ? 'is-active' : ''} onClick={() => setMode('raw')}>
+            <Aperture size={16} /> RAW theo dự án
           </button>
           <button type="button" className={mode === 'projects' ? 'is-active' : ''} onClick={() => setMode('projects')}>
             <FolderKanban size={16} /> Dự án
@@ -1227,14 +1386,11 @@ export function CleanDriveApp() {
                 onChange={(category) => setActiveCategory(category)}
               />
 
-              {cleanupBlocked ? (
+              {/* The bar below already shows this screen's own cleanup or undo in progress. */}
+              {cleanupBlocked && blockedReason && !isCleaning && !isRestoring ? (
                 <p className="inline-note" role="status">
                   <AlertCircle size={15} aria-hidden="true" />
-                  {scanState === 'scanning'
-                    ? 'Đang đồng bộ Drive, thao tác dọn tạm khoá.'
-                    : isCached
-                      ? 'Đang xem dữ liệu lưu trên máy. Bấm “Kết nối lại Drive” ở góc trên để dọn.'
-                      : 'Lần quét chưa đầy đủ nên thao tác dọn đang khoá. Hãy đồng bộ lại.'}
+                  {blockedReason}
                 </p>
               ) : null}
 
@@ -1270,6 +1426,27 @@ export function CleanDriveApp() {
               Clean Drive chỉ đọc tên, dung lượng và ngày sửa của file, không tải nội dung về. Số dung lượng là ước tính và có thể cập nhật chậm vài phút.
             </footer>
           </>
+        ) : mode === 'raw' ? (
+          rawTree ? (
+            <RawProjectsPanel
+              tree={rawTree}
+              selected={rawSelected}
+              cleanupBlocked={cleanupBlocked}
+              blockedReason={isCleaningRaw || isRestoringRaw ? undefined : blockedReason}
+              isCleaning={isCleaningRaw}
+              progress={rawProgress.done}
+              progressTotal={rawProgress.total}
+              lastTrash={lastRawTrash}
+              isRestoring={isRestoringRaw}
+              onToggle={toggleRawFolder}
+              onClear={() => setRawSelected(new Set())}
+              onClean={() => setRawPlan(planRawCleanup(snapshot.files, rawSelected))}
+              onUndo={handleUndoRaw}
+              onDismissUndo={() => setLastRawTrash(undefined)}
+            />
+          ) : (
+            <PanelLoading label="Đang tính dung lượng RAW theo folder…" />
+          )
         ) : mode === 'projects' ? (
           <Suspense fallback={<PanelLoading label="Đang mở dữ liệu dự án…" />}>
             <>
@@ -1368,6 +1545,15 @@ export function CleanDriveApp() {
             onConfirm={handleConfirmedProjectTrash}
           />
         </Suspense>
+      ) : null}
+
+      {rawPlan ? (
+        <RawCleanupDialog
+          plan={rawPlan}
+          folders={rawChosenFolders()}
+          onCancel={() => setRawPlan(undefined)}
+          onConfirm={handleConfirmedRawCleanup}
+        />
       ) : null}
 
       {showEmptyTrash ? (
