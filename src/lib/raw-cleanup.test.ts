@@ -114,6 +114,25 @@ describe('planRawCleanup', () => {
     expect(buildRawTree(running).folders.get('wedding')).toMatchObject({ rawCount: 0, lockedCount: 2 });
   });
 
+  it('never trashes a tagged project folder, even when it holds nothing but RAW', () => {
+    const tagged = { hangdoiProject: '1', hangdoiStatus: 'delivered' };
+    const flat: DriveFile[] = [
+      folder('lib'),
+      folder('shoot', 'lib', { appProperties: tagged }),
+      file('s1', 'A.ARW', 'shoot', 40),
+      file('s2', 'B.ARW', 'shoot', 40),
+      // A RAW-only folder that has a tagged project inside it is not trashed whole either.
+      folder('dump', 'lib'),
+      file('d1', 'C.ARW', 'dump', 40),
+      folder('nested-project', 'dump', { appProperties: tagged }),
+      file('np1', 'D.ARW', 'nested-project', 40),
+    ];
+    const plan = planRawCleanup(flat, ['lib']);
+    expect(plan.folderCount).toBe(0);
+    expect(plan.items.map((item) => item.id).sort()).toEqual(['d1', 'np1', 's1', 's2']);
+    expect(plan.removed.some((item) => item.mimeType === FOLDER)).toBe(false);
+  });
+
   it('does nothing outside the chosen folders', () => {
     expect(planRawCleanup(drive, ['wedding-final']).items).toEqual([]);
     expect(planRawCleanup(drive, []).items).toEqual([]);

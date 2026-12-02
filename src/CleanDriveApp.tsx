@@ -424,7 +424,31 @@ export function CleanDriveApp() {
     && classifiedFiles.length === 0;
   const isBootRestoring = bootState === 'restoring';
   const isInitialSync = scanState === 'scanning' && !hasDriveData;
-  const cleanupBlocked = !hasDriveData || isBootRestoring || scanState === 'scanning' || snapshot.incompleteSearch || isCached;
+  // Every write builds its next snapshot from the one it started with, so writes run one at a
+  // time: while one is in flight, other cleanups, undos, project edits and syncs wait.
+  const isMutating = isCleaning
+    || isRestoring
+    || isCleaningRaw
+    || isRestoringRaw
+    || isTrashingProject
+    || isRestoringProject
+    || isEmptyingTrash
+    || isSavingProject;
+  const cleanupBlocked = !hasDriveData
+    || isBootRestoring
+    || scanState === 'scanning'
+    || snapshot.incompleteSearch
+    || isCached
+    || isMutating;
+  const blockedReason = scanState === 'scanning'
+    ? 'Đang đồng bộ Drive, thao tác dọn tạm khoá.'
+    : isMutating
+      ? 'Đang chuyển hoặc khôi phục file, chờ xong rồi hãy dọn tiếp.'
+      : isCached
+        ? 'Đang xem dữ liệu lưu trên máy. Bấm “Kết nối lại Drive” ở góc trên để dọn.'
+        : snapshot.incompleteSearch
+          ? 'Lần quét chưa đầy đủ nên thao tác dọn đang khoá. Hãy đồng bộ lại.'
+          : undefined;
   const selectedFiles = classifiedFiles.filter((file) => selectedIds.has(file.id) && isCleanupCandidate(file));
   const suggestionFiles = classifiedFiles.filter(isCleanupCandidate);
   const potentialSavings = totalBytes(suggestionFiles);
@@ -478,12 +502,7 @@ export function CleanDriveApp() {
     && !isBootRestoring
     && (scanState !== 'scanning' || previewingScan)
     && autoReconnectState !== 'running'
-    && !isCleaning
-    && !isRestoring
-    && !isTrashingProject
-    && !isRestoringProject
-    && !isCleaningRaw
-    && !isRestoringRaw
+    && !isMutating
     && trashUsage > 0n;
 
   useEffect(() => {
@@ -534,6 +553,7 @@ export function CleanDriveApp() {
   };
 
   const handleScan = async () => {
+    if (isMutating) return;
     setAutoReconnectState('idle');
     setScanState('scanning');
     setScanCount(0);
@@ -599,7 +619,7 @@ export function CleanDriveApp() {
 
 
   const handleFullReindex = async () => {
-    if (scanState === 'scanning') return;
+    if (scanState === 'scanning' || isMutating) return;
     setScanState('scanning');
     setScanCount(0);
     setMessage(undefined);
@@ -742,7 +762,7 @@ export function CleanDriveApp() {
   };
 
   const handleUndo = async () => {
-    if (!lastTrashBatch.length || isRestoring) return;
+    if (!lastTrashBatch.length || isMutating) return;
     setIsRestoring(true);
     setMessage(undefined);
 
@@ -895,7 +915,7 @@ export function CleanDriveApp() {
 
   const handleUndoRaw = async () => {
     const batch = lastRawTrash;
-    if (!batch || isRestoringRaw) return;
+    if (!batch || isMutating) return;
     setIsRestoringRaw(true);
     setMessage(undefined);
     try {
@@ -1010,7 +1030,7 @@ export function CleanDriveApp() {
   };
 
   const handleUndoProjectTrash = async () => {
-    if (!lastProjectTrash || isRestoringProject) return;
+    if (!lastProjectTrash || isMutating) return;
 
     const { project, files } = lastProjectTrash;
     const rootFolder = files.find((file) => file.id === project.folder.id) ?? project.folder;
@@ -1128,6 +1148,10 @@ export function CleanDriveApp() {
 
   const handleSaveProject = async (folderId: string, metadata: ProjectMetadataInput) => {
     const appProperties = projectAppProperties(metadata);
+    if (isMutating) {
+      setMessage('Đang chuyển hoặc khôi phục file, chờ xong rồi hãy lưu dự án.');
+      throw new Error('Đang có thao tác khác với Google Drive.');
+    }
     if (!hasDriveData || isCached) {
       setMessage('Hãy kết nối và đồng bộ Google Drive trước khi thay đổi metadata project.');
       throw new Error(!hasDriveData ? 'Google Drive chưa được kết nối.' : 'Drive đang ở chế độ cache.');
@@ -1216,7 +1240,7 @@ export function CleanDriveApp() {
                       ? 'Cần kết nối lại'
                       : 'Drive đã đồng bộ'}
           </span>
-          <button className="connect-button" type="button" onClick={handleScan} disabled={isBootRestoring || autoReconnectState === 'running' || scanState === 'scanning'}>
+          <button className="connect-button" type="button" onClick={handleScan} disabled={isBootRestoring || autoReconnectState === 'running' || scanState === 'scanning' || isMutating}>
             {autoReconnectState === 'running' || scanState === 'scanning' ? <RefreshCw className="spin" size={17} /> : <Cloud size={17} />}
             {isBootRestoring
               ? 'Đang khôi phục'
@@ -1362,14 +1386,11 @@ export function CleanDriveApp() {
                 onChange={(category) => setActiveCategory(category)}
               />
 
-              {cleanupBlocked ? (
+              {/* The bar below already shows this screen's own cleanup or undo in progress. */}
+              {cleanupBlocked && blockedReason && !isCleaning && !isRestoring ? (
                 <p className="inline-note" role="status">
                   <AlertCircle size={15} aria-hidden="true" />
-                  {scanState === 'scanning'
-                    ? 'Đang đồng bộ Drive, thao tác dọn tạm khoá.'
-                    : isCached
-                      ? 'Đang xem dữ liệu lưu trên máy. Bấm “Kết nối lại Drive” ở góc trên để dọn.'
-                      : 'Lần quét chưa đầy đủ nên thao tác dọn đang khoá. Hãy đồng bộ lại.'}
+                  {blockedReason}
                 </p>
               ) : null}
 
@@ -1411,13 +1432,7 @@ export function CleanDriveApp() {
               tree={rawTree}
               selected={rawSelected}
               cleanupBlocked={cleanupBlocked}
-              blockedReason={scanState === 'scanning'
-                ? 'Đang đồng bộ Drive, thao tác dọn tạm khoá.'
-                : isCached
-                  ? 'Đang xem dữ liệu lưu trên máy. Bấm “Kết nối lại Drive” ở góc trên để dọn.'
-                  : snapshot.incompleteSearch
-                    ? 'Lần quét chưa đầy đủ nên thao tác dọn đang khoá. Hãy đồng bộ lại.'
-                    : undefined}
+              blockedReason={isCleaningRaw || isRestoringRaw ? undefined : blockedReason}
               isCleaning={isCleaningRaw}
               progress={rawProgress.done}
               progressTotal={rawProgress.total}

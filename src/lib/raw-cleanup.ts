@@ -1,5 +1,6 @@
 import type { DriveFile } from '../types';
 import { classifyFileKind } from './classify';
+import { isProjectFolder } from './projects';
 
 /**
  * RAW photos by project folder, and a plan to move the RAW of chosen folders to the trash.
@@ -213,7 +214,10 @@ export function planRawCleanup(files: DriveFile[], selectedFolderIds: Iterable<s
     if (cached !== undefined) return cached;
     coveredMemo.set(folder.id, false);
     const kids = children.get(folder.id) ?? [];
+    // A folder tagged as a project keeps its metadata and its place in the Projects tab, so it
+    // is never trashed whole, and neither is any folder above it.
     const result = kids.length > 0
+      && !isProjectFolder(folder)
       && folderInScope(folder.id)
       && !rawLockReason(folder)
       && kids.some((kid) => targets.has(kid.id) || isFolder(kid))
