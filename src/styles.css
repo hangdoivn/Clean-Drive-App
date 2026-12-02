@@ -1706,6 +1706,7 @@ a.hub-card:hover {
   animation: cleanup-bar-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .cleanup-bar.is-done { border-color: #bfe5d3; background: #f6fcf9; }
+.cleanup-bar.is-paused { border-color: #fed7aa; background: #fffaf3; }
 .cleanup-bar__info { display: grid; flex: 1; gap: 2px; min-width: 0; }
 .cleanup-bar__info strong { color: var(--ink); font-size: 0.9375rem; font-weight: 740; font-variant-numeric: tabular-nums; }
 .cleanup-bar__info span { color: var(--muted); font-size: 0.8125rem; }

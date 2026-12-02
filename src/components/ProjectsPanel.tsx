@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronRight, ExternalLink, Folder, Lock, LockOpen, Trash2, Undo2, X } from 'lucide-react';
+import { AlertTriangle, ChevronRight, ExternalLink, Folder, Lock, LockOpen, RotateCw, Trash2, Undo2, X } from 'lucide-react';
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { driveLink, formatAge, formatBytes, formatDate } from '../lib/format';
 import { BUCKETS, selectionTotals, type Bucket, type ProjectFolderStats, type ProjectTree } from '../lib/project-tree';
@@ -12,6 +12,8 @@ type Props = {
   progress: number;
   progressTotal: number;
   lastTrash?: { fileCount: number; bytes: bigint };
+  /** A cleanup the Google session interrupted. */
+  resume?: { remaining: number; done: number };
   isRestoring: boolean;
   isSavingStatus: boolean;
   onToggle: (folderId: string) => void;
@@ -20,6 +22,8 @@ type Props = {
   onUndo: () => void;
   onDismissUndo: () => void;
   onSetLocked: (folderId: string, locked: boolean) => void;
+  onResume: () => void;
+  onStopResume: () => void;
 };
 
 type SortKey = 'size' | 'old';
@@ -67,6 +71,7 @@ export function ProjectsPanel({
   progress,
   progressTotal,
   lastTrash,
+  resume,
   isRestoring,
   isSavingStatus,
   onToggle,
@@ -75,6 +80,8 @@ export function ProjectsPanel({
   onUndo,
   onDismissUndo,
   onSetLocked,
+  onResume,
+  onStopResume,
 }: Props) {
   const [path, setPath] = useState<string[]>([]);
   const [sort, setSort] = useState<SortKey>('size');
@@ -291,6 +298,21 @@ export function ProjectsPanel({
           <div className="cleanup-bar__info">
             <strong>Đang chuyển vào thùng rác… {progress.toLocaleString('vi-VN')}/{progressTotal.toLocaleString('vi-VN')}</strong>
             <div className="cleanup-bar__progress"><span style={{ width: `${progressTotal ? (progress / progressTotal) * 100 : 0}%` }} /></div>
+          </div>
+        </div>
+      ) : resume ? (
+        <div className="cleanup-bar is-paused" role="status" aria-live="polite">
+          <div className="cleanup-bar__info">
+            <strong>
+              Phiên Google đã hết hạn giữa chừng. Đã chuyển {resume.done.toLocaleString('vi-VN')} file, còn {resume.remaining.toLocaleString('vi-VN')} mục.
+            </strong>
+            <span>Bấm Tiếp tục để đăng nhập lại và chuyển nốt; không cần chọn lại.</span>
+          </div>
+          <div className="cleanup-bar__actions">
+            <button type="button" className="ghost-action" onClick={onStopResume}>Dừng tại đây</button>
+            <button type="button" className="bar-primary-action" disabled={cleanupBlocked} onClick={onResume}>
+              <RotateCw size={16} /> Tiếp tục chuyển
+            </button>
           </div>
         </div>
       ) : selection.folders > 0 ? (
