@@ -103,7 +103,9 @@ function ancestryText(file: DriveFile, byId: Map<string, DriveFile>): string {
     const parent = byId.get(parentId);
     if (!parent) break;
     // Project name/status words such as "Delivered Campaign" must not classify every child as Final.
-    if (parent.appProperties?.hangdoiProject === '1') break;
+    // A folder tagged only to lock it is not a project boundary: locking a "Final" folder must
+    // not change what its files are.
+    if (parent.appProperties?.hangdoiProject === '1' && parent.appProperties?.hangdoiLockOnly !== '1') break;
     parts.push(parent.name);
     current = parent;
   }
@@ -139,9 +141,9 @@ export function classifyProductionRole(
 }
 
 export function productionProtectionReason(role: ProductionRole): string | undefined {
-  if (role === 'final') return 'Final/Master — giữ mặc định';
-  if (role === 'source') return 'Source/RAW — cần review project trước khi dọn';
-  if (role === 'working') return 'Working/Edit — cần review project trước khi dọn';
+  if (role === 'final') return 'Final đã giao: luôn giữ';
+  if (role === 'source') return 'RAW, video gốc: dọn theo dự án ở tab Dự án';
+  if (role === 'working') return 'File làm việc: dọn theo dự án ở tab Dự án';
   return undefined;
 }
 

@@ -10,8 +10,8 @@ const typeMeta: Record<ActivityLogType, { label: string; icon: typeof Clock3 }> 
   sync: { label: 'Đồng bộ', icon: RefreshCw },
   cleanup: { label: 'Dọn dẹp', icon: Trash2 },
   restore: { label: 'Khôi phục', icon: RotateCcw },
-  project: { label: 'Project', icon: FolderKanban },
-  permission: { label: 'Quyền', icon: ShieldAlert },
+  project: { label: 'Dự án', icon: FolderKanban },
+  permission: { label: 'Chia sẻ', icon: ShieldAlert },
 };
 
 export function ActivityPanel({ entries }: Props) {
@@ -19,9 +19,8 @@ export function ActivityPanel({ entries }: Props) {
     <section className="activity-page">
       <div className="activity-head">
         <div>
-          <p className="eyebrow"><Clock3 size={14} /> Nhật ký cục bộ</p>
-          <h2>Lịch sử thao tác Clean Drive</h2>
-          <p>Ghi trên trình duyệt này để dễ truy vết thao tác. Đây không phải audit log pháp lý của Hang Đôi OS.</p>
+          <h2><Clock3 size={18} aria-hidden="true" /> Nhật ký</h2>
+          <p>Những gì đã quét, dọn và khôi phục trên máy này.</p>
         </div>
         <span>{entries.length} sự kiện gần nhất</span>
       </div>

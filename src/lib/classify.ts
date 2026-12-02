@@ -51,14 +51,14 @@ function getProtectedReason(
   productionRole?: import('../types').ProductionRole,
 ): string | undefined {
   if (!file.ownedByMe) return 'Không thuộc sở hữu của bạn';
-  if (!file.capabilities?.canTrash) return 'Không có quyền đưa vào thùng rác';
+  if (!file.capabilities?.canTrash) return 'Không có quyền chuyển vào thùng rác';
   if (projectStatus === 'active') return 'Thuộc dự án đang hoạt động';
   if (file.starred) return 'Đã gắn dấu sao';
   const productionReason = productionRole ? productionProtectionReason(productionRole) : undefined;
   if (productionReason) return productionReason;
 
   const modifiedAt = file.modifiedTime ? new Date(file.modifiedTime).getTime() : 0;
-  if (modifiedAt > Date.now() - 30 * 24 * 60 * 60 * 1000) return 'Mới chỉnh sửa gần đây';
+  if (modifiedAt > Date.now() - 30 * 24 * 60 * 60 * 1000) return 'Mới sửa trong 30 ngày';
   return undefined;
 }
 
@@ -145,7 +145,8 @@ export function classifyFiles(
       productionRole: production.role,
       productionRoleReason: production.reason,
       categories,
-      protectedReason: getProtectedReason(file, project?.status, production.role),
+      // A surplus duplicate is safe whatever it is (RAW, footage, PSD): one copy always stays.
+      protectedReason: getProtectedReason(file, project?.status, duplicate?.role === 'remove' ? undefined : production.role),
       duplicateCount: duplicate?.count,
       duplicateGroupId: duplicate?.groupId,
       duplicateRole: duplicate?.role,

@@ -6,6 +6,31 @@ export const PROJECT_CLIENT_PROP = 'hangdoiClient';
 export const PROJECT_STATUS_PROP = 'hangdoiStatus';
 export const PROJECT_ID_PROP = 'hangdoiProjectId';
 export const RETENTION_POLICY_PROP = 'hangdoiRetentionPolicy';
+/** Set when a plain folder was tagged only to lock it ("Khoá: đang chạy"); unlocking removes the tag. */
+export const LOCK_ONLY_PROP = 'hangdoiLockOnly';
+/** In-memory only: the folder's status comes from Hang Đôi OS (see applyCoreProjectOverlay). */
+export const CORE_SYNCED_PROP = 'hangdoiCoreSynced';
+
+export function isLockOnlyFolder(file: DriveFile): boolean {
+  return file.appProperties?.[LOCK_ONLY_PROP] === '1';
+}
+
+/**
+ * appProperties that lock or unlock a folder. Locking a plain folder tags it lock-only; unlocking
+ * such a folder deletes the tag again (null removes a key in Drive), so the folder goes back to
+ * exactly how it was. A real project keeps its tag and is marked delivered when unlocked.
+ */
+export function lockAppProperties(folder: DriveFile, locked: boolean): Record<string, string | null> {
+  if (locked) {
+    return isProjectFolder(folder)
+      ? { [PROJECT_STATUS_PROP]: 'active' }
+      : { [PROJECT_PROP]: '1', [PROJECT_STATUS_PROP]: 'active', [LOCK_ONLY_PROP]: '1' };
+  }
+  if (isLockOnlyFolder(folder)) {
+    return { [PROJECT_PROP]: null, [PROJECT_STATUS_PROP]: null, [LOCK_ONLY_PROP]: null };
+  }
+  return { [PROJECT_STATUS_PROP]: 'delivered' };
+}
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 

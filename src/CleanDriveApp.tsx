@@ -1,16 +1,14 @@
 import {
   AlertCircle,
-  Aperture,
   ArrowRight,
   CheckCircle2,
   Cloud,
-  HardDrive,
-  RefreshCw,
   FolderKanban,
-  WandSparkles,
-  ShieldAlert,
-  Clock3,
+  HardDrive,
+  LayoutDashboard,
+  RefreshCw,
   Settings2,
+  UsersRound,
   X,
 } from 'lucide-react';
 import { lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
@@ -23,9 +21,9 @@ import { DriveFastBoot } from './components/DriveFastBoot';
 import { StorageSummary } from './components/StorageSummary';
 import { ScanProgress } from './components/ScanProgress';
 import { InstallHint } from './components/InstallHint';
-import { RawProjectsPanel } from './components/RawProjectsPanel';
-import { RawCleanupDialog } from './components/RawCleanupDialog';
-import { buildRawTree, isRawFile, planRawCleanup, type RawCleanupPlan } from './lib/raw-cleanup';
+import { ProjectsPanel } from './components/ProjectsPanel';
+import { ProjectCleanupDialog } from './components/ProjectCleanupDialog';
+import { bucketOf, buildProjectTree, planFolderCleanup, type CleanupPlan } from './lib/project-tree';
 import { describeAuthError, forgetAllTokens, takeRedirectOutcome } from './lib/google-auth';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FileTable } from './components/FileTable';
@@ -37,10 +35,9 @@ import {
   storageByKind,
   totalBytes,
 } from './lib/classify';
-import { buildProjectStorage, collectDescendantIds, projectAppProperties } from './lib/projects';
+import { buildProjectStorage, CORE_SYNCED_PROP, lockAppProperties } from './lib/projects';
 import { applyCoreProjectOverlay, loadCoreContext } from './lib/hangdoi-core';
 import { appendActivityLog, loadActivityLog } from './lib/activity-log';
-import { buildArchiveSummaries, getRetentionPolicy, isArchiveSafeCandidate } from './lib/production';
 import { clearDriveIndex, loadLastDriveIndex, patchDriveIndex, saveDriveIndex } from './lib/drive-index';
 import { classifyFilesAsync } from './lib/classify-worker';
 import { clearFastDriveSummary, loadFastDriveSummary, saveFastDriveSummary } from './lib/fast-summary';
@@ -61,37 +58,22 @@ import type {
   ActivityLogEntry,
   CategoryId,
   CoreProject,
-  CoreSession,
   CleanupRules,
   ClassifiedFile,
   DriveFile,
   DrivePermission,
   DriveSnapshot,
-  ProjectMetadataInput,
   StorageQuota,
-  ProjectStorageEntry,
 } from './types';
 
-const ProjectStoragePanel = lazy(() =>
-  import('./components/ProjectStoragePanel').then((module) => ({ default: module.ProjectStoragePanel })),
-);
-const CoreIntegrationPanel = lazy(() =>
-  import('./components/CoreIntegrationPanel').then((module) => ({ default: module.CoreIntegrationPanel })),
-);
 const AccessPanel = lazy(() =>
   import('./components/AccessPanel').then((module) => ({ default: module.AccessPanel })),
 );
 const ActivityPanel = lazy(() =>
   import('./components/ActivityPanel').then((module) => ({ default: module.ActivityPanel })),
 );
-const ArchiveReviewPanel = lazy(() =>
-  import('./components/ArchiveReviewPanel').then((module) => ({ default: module.ArchiveReviewPanel })),
-);
 const SettingsDialog = lazy(() =>
   import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })),
-);
-const ProjectTrashDialog = lazy(() =>
-  import('./components/ProjectTrashDialog').then((module) => ({ default: module.ProjectTrashDialog })),
 );
 const EmptyTrashDialog = lazy(() =>
   import('./components/EmptyTrashDialog').then((module) => ({ default: module.EmptyTrashDialog })),
@@ -157,10 +139,9 @@ function emptiedQuota(quota: StorageQuota): StorageQuota {
 
 function describeSync(result: DriveSyncResult): string {
   const seconds = Math.max(1, Math.round(result.stats.durationMs / 1000)).toLocaleString('vi-VN');
-  const calls = `${result.stats.requests.toLocaleString('vi-VN')} lượt gọi Drive`;
   return result.mode === 'incremental'
-    ? `${result.changesApplied.toLocaleString('vi-VN')} thay đổi được áp dụng trong ${seconds} giây (${calls}).`
-    : `${result.snapshot.files.length.toLocaleString('vi-VN')} file được index trong ${seconds} giây (${calls}).`;
+    ? `Cập nhật ${result.changesApplied.toLocaleString('vi-VN')} thay đổi trong ${seconds} giây.`
+    : `Quét xong ${result.snapshot.files.length.toLocaleString('vi-VN')} file trong ${seconds} giây.`;
 }
 
 /** Ask the browser not to evict the metadata cache (mobile browsers clear it under pressure). */
@@ -193,16 +174,8 @@ function byCleanableThenSize(a: ClassifiedFile, b: ClassifiedFile): number {
 
 export function CleanDriveApp() {
   const [snapshot, setSnapshot] = useState<DriveSnapshot>(EMPTY_SNAPSHOT);
-  const [mode, setMode] = useState<'cleanup' | 'raw' | 'projects' | 'access' | 'activity'>('cleanup');
+  const [mode, setMode] = useState<'overview' | 'projects' | 'sharing'>('overview');
   const [isSavingProject, setIsSavingProject] = useState(false);
-  const [projectFilterId, setProjectFilterId] = useState<string>();
-  const [folderFilterId, setFolderFilterId] = useState<string>();
-  const [pendingProjectTrash, setPendingProjectTrash] = useState<ProjectStorageEntry>();
-  const [lastProjectTrash, setLastProjectTrash] = useState<{ project: ProjectStorageEntry; files: DriveFile[] }>();
-  const [isTrashingProject, setIsTrashingProject] = useState(false);
-  const [isRestoringProject, setIsRestoringProject] = useState(false);
-  const [archiveProjectId, setArchiveProjectId] = useState<string>();
-  const [archiveSafeOnly, setArchiveSafeOnly] = useState(false);
   const [rules, setRules] = useState<CleanupRules>(loadRules);
   const [duplicateKeeperOverrides, setDuplicateKeeperOverrides] = useState<Record<string, string>>(loadDuplicateKeeperOverrides);
   const [isCached, setIsCached] = useState(false);
@@ -225,28 +198,26 @@ export function CleanDriveApp() {
   const [scanAccount, setScanAccount] = useState<DriveAccount>();
   const scanAccountRef = useRef<DriveAccount | undefined>(undefined);
   const [lastTrashBatch, setLastTrashBatch] = useState<DriveFile[]>([]);
-  // RAW by project: chosen folders, the plan waiting for confirmation, and what can be undone.
-  const [rawSelected, setRawSelected] = useState<Set<string>>(new Set());
-  const [rawPlan, setRawPlan] = useState<RawCleanupPlan>();
-  const [isCleaningRaw, setIsCleaningRaw] = useState(false);
-  const [rawProgress, setRawProgress] = useState({ done: 0, total: 0 });
-  const [lastRawTrash, setLastRawTrash] = useState<{
+  // Projects tab: ticked folders, the plan waiting for confirmation, and the undo.
+  const [projectSelected, setProjectSelected] = useState<Set<string>>(new Set());
+  const [cleanupPlan, setCleanupPlan] = useState<CleanupPlan>();
+  const [isCleaningProjects, setIsCleaningProjects] = useState(false);
+  const [projectProgress, setProjectProgress] = useState({ done: 0, total: 0 });
+  const [lastProjectBatch, setLastProjectBatch] = useState<{
     items: DriveFile[];
     removed: DriveFile[];
     rootOf: Map<string, string>;
-    rawCount: number;
-    rawBytes: bigint;
+    fileCount: number;
+    bytes: bigint;
   }>();
-  const [isRestoringRaw, setIsRestoringRaw] = useState(false);
+  const [isRestoringProjects, setIsRestoringProjects] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
   const [accessAudits, setAccessAudits] = useState<Record<string, AccessAuditResult>>({});
   const [isAuditingAccess, setIsAuditingAccess] = useState(false);
   const [auditProgress, setAuditProgress] = useState({ done: 0, total: 0 });
   const [isRemovingPermission, setIsRemovingPermission] = useState(false);
-  const [coreSession, setCoreSession] = useState<CoreSession>();
+  // Project names/status from Hang Đôi OS, applied silently when that session exists.
   const [coreProjects, setCoreProjects] = useState<CoreProject[]>([]);
-  const [coreState, setCoreState] = useState<'idle' | 'loading' | 'connected' | 'error'>('idle');
-  const [coreError, setCoreError] = useState<string>();
   const [activityLog, setActivityLog] = useState<ActivityLogEntry[]>(loadActivityLog);
   const [showSettings, setShowSettings] = useState(false);
   const [classifiedFiles, setClassifiedFiles] = useState<ClassifiedFile[]>([]);
@@ -346,20 +317,12 @@ export function CleanDriveApp() {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       if (cancelled) return;
-      setCoreState('loading');
       loadCoreContext()
-        .then(({ session, projects }) => {
-          if (cancelled) return;
-          setCoreSession(session);
-          setCoreProjects(projects);
-          setCoreState('connected');
-          setCoreError(undefined);
+        .then(({ projects }) => {
+          if (!cancelled) setCoreProjects(projects);
         })
-        .catch((error) => {
-          if (cancelled) return;
-          setCoreState('error');
-          setCoreError(error instanceof Error ? error.message : 'Không kết nối được Project Core.');
-        });
+        // No Hang Đôi OS session: folders simply keep their Drive names and tags.
+        .catch(() => undefined);
     }, 450);
 
     return () => {
@@ -395,26 +358,37 @@ export function CleanDriveApp() {
       cancelled = true;
     };
   }, [effectiveFiles, rules, duplicateKeeperOverrides]);
-  const folderFilterIds = useMemo(
-    () => folderFilterId ? collectDescendantIds(effectiveFiles, folderFilterId) : undefined,
-    [effectiveFiles, folderFilterId],
-  );
-  // Files in the current scope (whole Drive, one project/folder, or a project's archive-safe files).
-  const scopedFiles = useMemo(() => {
-    const scoped = projectFilterId
-      ? classifiedFiles.filter((file) => file.project?.folderId === projectFilterId)
-      : folderFilterIds
-        ? classifiedFiles.filter((file) => folderFilterIds.has(file.id))
-        : classifiedFiles;
-    return archiveSafeOnly
-      ? scoped.filter((file) => isArchiveSafeCandidate(file, getRetentionPolicy(file.project?.retentionPolicyId)))
-      : scoped;
-  }, [classifiedFiles, projectFilterId, folderFilterIds, archiveSafeOnly]);
-  const categoryStats = useMemo(() => cleanupStatsByCategory(scopedFiles), [scopedFiles]);
+  // Tổng quan only handles what is truly per file: surplus duplicates, empty folders, and large
+  // files that are not production material. RAW, footage, proxies, working files and finals are
+  // decided per project in the Dự án tab, and so is "old".
+  const overviewFiles = useMemo(() => classifiedFiles.map((file) => {
+    const categories = file.categories.filter((category) => category === 'duplicate'
+      || category === 'empty'
+      || (category === 'large' && bucketOf(file) === 'other'));
+    return categories.length === file.categories.length ? file : { ...file, categories };
+  }), [classifiedFiles]);
+  const categoryStats = useMemo(() => cleanupStatsByCategory(overviewFiles), [overviewFiles]);
   const visibleFiles = useMemo(
-    () => filterByCategory(scopedFiles, activeCategory).sort(byCleanableThenSize),
-    [scopedFiles, activeCategory],
+    () => filterByCategory(overviewFiles, activeCategory).sort(byCleanableThenSize),
+    [overviewFiles, activeCategory],
   );
+  const foldersById = useMemo(
+    () => new Map(classifiedFiles.filter((file) => file.kind === 'folder').map((file) => [file.id, file])),
+    [classifiedFiles],
+  );
+  /** "Projects › 2024 › Pullman" for a file row. */
+  const locationOf = (file: DriveFile): string => {
+    const names: string[] = [];
+    let parentId = file.parents?.[0];
+    for (let depth = 0; parentId && depth < 32; depth += 1) {
+      const parent = foldersById.get(parentId);
+      if (!parent) break;
+      names.unshift(parent.name);
+      parentId = parent.parents?.[0];
+    }
+    if (!names.length) return 'Drive của tôi';
+    return (names.length > 3 ? '… › ' : '') + names.slice(-3).join(' › ');
+  };
 
   const hasDriveData = Boolean(snapshot.email);
   // Classification yields one entry per file, so an empty result for a non-empty Drive means
@@ -428,10 +402,8 @@ export function CleanDriveApp() {
   // time: while one is in flight, other cleanups, undos, project edits and syncs wait.
   const isMutating = isCleaning
     || isRestoring
-    || isCleaningRaw
-    || isRestoringRaw
-    || isTrashingProject
-    || isRestoringProject
+    || isCleaningProjects
+    || isRestoringProjects
     || isEmptyingTrash
     || isSavingProject;
   const cleanupBlocked = !hasDriveData
@@ -449,48 +421,16 @@ export function CleanDriveApp() {
         : snapshot.incompleteSearch
           ? 'Lần quét chưa đầy đủ nên thao tác dọn đang khoá. Hãy đồng bộ lại.'
           : undefined;
-  const selectedFiles = classifiedFiles.filter((file) => selectedIds.has(file.id) && isCleanupCandidate(file));
-  const suggestionFiles = classifiedFiles.filter(isCleanupCandidate);
+  const selectedFiles = overviewFiles.filter((file) => selectedIds.has(file.id) && isCleanupCandidate(file));
+  const suggestionFiles = overviewFiles.filter(isCleanupCandidate);
   const potentialSavings = totalBytes(suggestionFiles);
   const mediaFootprint = useMemo(() => storageByKind(classifiedFiles).slice(0, 4), [classifiedFiles]);
   const projectStorage = useMemo(() => buildProjectStorage(effectiveFiles), [effectiveFiles]);
-  // Built only while the RAW tab is open: it walks every file's folder chain.
-  const rawTree = useMemo(
-    () => (mode === 'raw' ? buildRawTree(deferredSnapshotFiles) : undefined),
-    [mode, deferredSnapshotFiles],
+  // Built only while the Dự án tab is open: it walks every file's folder chain.
+  const projectTree = useMemo(
+    () => (mode === 'projects' ? buildProjectTree(classifiedFiles) : undefined),
+    [mode, classifiedFiles],
   );
-  const projectCleanup = useMemo(() => {
-    const grouped = new Map<string, { count: number; bytes: bigint }>();
-    for (const file of classifiedFiles) {
-      if (!file.project || !isCleanupCandidate(file)) continue;
-      const current = grouped.get(file.project.folderId) ?? { count: 0, bytes: 0n };
-      current.count += 1;
-      current.bytes += file.bytes;
-      grouped.set(file.project.folderId, current);
-    }
-    return grouped;
-  }, [classifiedFiles]);
-  const unownedByProject = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const file of classifiedFiles) {
-      if (!file.project || file.ownedByMe !== false) continue;
-      counts.set(file.project.folderId, (counts.get(file.project.folderId) ?? 0) + 1);
-    }
-    return counts;
-  }, [classifiedFiles]);
-  const scopeEntry = projectFilterId || folderFilterId
-    ? projectStorage.projects.find((entry) => entry.folder.id === (projectFilterId ?? folderFilterId))
-    : undefined;
-  const archiveByProject = useMemo(() => buildArchiveSummaries(
-    classifiedFiles,
-    projectStorage.projects
-      .filter((entry) => entry.tagged && entry.status !== 'active')
-      .map((entry) => ({ folderId: entry.folder.id, retentionPolicyId: entry.retentionPolicyId })),
-  ), [projectStorage.projects, classifiedFiles]);
-  const archiveProject = archiveProjectId
-    ? projectStorage.projects.find((entry) => entry.folder.id === archiveProjectId)
-    : undefined;
-  const archiveSummary = archiveProjectId ? archiveByProject.get(archiveProjectId) : undefined;
   const activeProjectBytes = projectStorage.projects
     .filter((entry) => entry.tagged && entry.status === 'active')
     .reduce((sum, entry) => sum + entry.bytes, 0n);
@@ -633,10 +573,10 @@ export function CleanDriveApp() {
       setSnapshot(result.snapshot);
       setIsCached(false);
       setScanState('idle');
-      setSyncSummary(`Full re-index · ${result.snapshot.files.length.toLocaleString('vi-VN')} file`);
+      setSyncSummary(`Quét lại toàn bộ · ${result.snapshot.files.length.toLocaleString('vi-VN')} file`);
       recordActivity({
         type: 'sync',
-        title: 'Full re-index Google Drive',
+        title: 'Quét lại toàn bộ Drive',
         detail: describeSync(result),
         count: result.snapshot.files.length,
       });
@@ -645,7 +585,7 @@ export function CleanDriveApp() {
       setShowSettings(false);
     } catch (error) {
       setScanState('error');
-      setMessage(error instanceof Error ? error.message : 'Không thể full re-index Google Drive.');
+      setMessage(error instanceof Error ? error.message : 'Không quét lại được Google Drive.');
       throw error;
     }
   };
@@ -659,7 +599,7 @@ export function CleanDriveApp() {
       setSyncSummary('Metadata cache trên thiết bị đã được xóa');
       setMessage('Đã xóa dữ liệu Drive lưu trên thiết bị này và đăng xuất Google khỏi Clean Drive trên máy này.');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể xóa metadata cache.');
+      setMessage(error instanceof Error ? error.message : 'Không xoá được dữ liệu lưu trên máy.');
       throw error;
     }
   };
@@ -727,7 +667,6 @@ export function CleanDriveApp() {
     setCleanProgress(0);
     setCleanFailedCount(0);
     setLastTrashBatch([]);
-    setLastProjectTrash(undefined);
     setNotice(undefined);
 
     try {
@@ -823,8 +762,7 @@ export function CleanDriveApp() {
       }
       // Nothing left in the trash to restore from.
       setLastTrashBatch([]);
-      setLastProjectTrash(undefined);
-      setLastRawTrash(undefined);
+      setLastProjectBatch(undefined);
       recordActivity({
         type: 'cleanup',
         title: 'Đã dọn sạch thùng rác',
@@ -840,8 +778,8 @@ export function CleanDriveApp() {
     }
   };
 
-  const toggleRawFolder = (folderId: string) => {
-    setRawSelected((current) => {
+  const toggleProjectFolder = (folderId: string) => {
+    setProjectSelected((current) => {
       const next = new Set(current);
       if (next.has(folderId)) next.delete(folderId);
       else next.add(folderId);
@@ -849,248 +787,127 @@ export function CleanDriveApp() {
     });
   };
 
-  const rawChosenFolders = () => [...rawSelected]
+  const chosenProjectFolders = () => [...projectSelected]
     .map((id) => {
-      const stats = rawTree?.folders.get(id);
-      const folder = snapshot.files.find((item) => item.id === id);
-      return stats && folder
-        ? { id, name: folder.name, rawBytes: stats.rawBytes, lastModified: stats.lastModified }
-        : undefined;
+      const stats = projectTree?.folders.get(id);
+      const folder = foldersById.get(id);
+      return stats && folder ? { id, name: folder.name, lastModified: stats.lastModified } : undefined;
     })
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
-  const handleConfirmedRawCleanup = async () => {
-    const plan = rawPlan;
-    setRawPlan(undefined);
+  const handleConfirmedProjectCleanup = async () => {
+    const plan = cleanupPlan;
+    setCleanupPlan(undefined);
     if (!plan || cleanupBlocked || !plan.items.length) return;
-    const chosenNames = rawChosenFolders().map((folder) => folder.name);
+    const chosenNames = chosenProjectFolders().map((folder) => folder.name);
 
-    setIsCleaningRaw(true);
-    setRawProgress({ done: 0, total: plan.items.length });
+    setIsCleaningProjects(true);
+    setProjectProgress({ done: 0, total: plan.items.length });
     setMessage(undefined);
     setNotice(undefined);
-    setLastRawTrash(undefined);
+    setLastProjectBatch(undefined);
 
     try {
-      const result = await moveFilesToTrash(plan.items, (done) => setRawProgress({ done, total: plan.items.length }));
+      const result = await moveFilesToTrash(plan.items, (done) => setProjectProgress({ done, total: plan.items.length }));
       const trashedRoots = new Set(result.succeeded);
       const removed = plan.removed.filter((file) => trashedRoots.has(plan.rootOf.get(file.id) ?? ''));
       const removedIds = new Set(removed.map((file) => file.id));
       const removedFiles = removed.filter((file) => file.mimeType !== 'application/vnd.google-apps.folder');
-      const rawRemoved = removedFiles.filter(isRawFile);
-      const rawBytes = sumBytes(rawRemoved);
+      const bytes = sumBytes(removedFiles);
 
       const nextSnapshot = withTrashDelta({
         ...snapshot,
         files: snapshot.files.filter((file) => !removedIds.has(file.id)),
-      }, sumBytes(removedFiles));
+      }, bytes);
       setSnapshot(nextSnapshot);
       patchDriveIndex(nextSnapshot, [], [...removedIds]).catch(() => undefined);
-      setLastRawTrash({
+      setLastProjectBatch({
         items: plan.items.filter((item) => trashedRoots.has(item.id)),
         removed,
         rootOf: plan.rootOf,
-        rawCount: rawRemoved.length,
-        rawBytes,
+        fileCount: removedFiles.length,
+        bytes,
       });
-      setRawSelected(new Set());
-      if (rawRemoved.length) {
+      setProjectSelected(new Set());
+      if (removedFiles.length) {
         recordActivity({
           type: 'cleanup',
-          title: 'Đã chuyển RAW của dự án cũ vào thùng rác',
+          title: 'Đã dọn folder của dự án',
           detail: chosenNames.slice(0, 5).join(', ') + (chosenNames.length > 5 ? ` và ${chosenNames.length - 5} folder khác` : ''),
-          count: rawRemoved.length,
-          bytes: rawBytes.toString(),
+          count: removedFiles.length,
+          bytes: bytes.toString(),
         });
       }
       if (result.failed.length) {
         setMessage(`${result.failed.length.toLocaleString('vi-VN')} mục chưa chuyển được vào thùng rác (${result.failed[0].message}). Bạn có thể chọn lại và thử lần nữa.`);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể chuyển RAW vào thùng rác.');
+      setMessage(error instanceof Error ? error.message : 'Không thể chuyển file vào thùng rác.');
     } finally {
-      setIsCleaningRaw(false);
+      setIsCleaningProjects(false);
     }
   };
 
-  const handleUndoRaw = async () => {
-    const batch = lastRawTrash;
+  const handleUndoProjectCleanup = async () => {
+    const batch = lastProjectBatch;
     if (!batch || isMutating) return;
-    setIsRestoringRaw(true);
+    setIsRestoringProjects(true);
     setMessage(undefined);
     try {
       const result = await restoreFilesFromTrash(batch.items, () => undefined);
       const restoredRoots = new Set(result.succeeded);
       const existing = new Set(snapshot.files.map((file) => file.id));
       const restored = batch.removed.filter((file) => restoredRoots.has(batch.rootOf.get(file.id) ?? '') && !existing.has(file.id));
-      const nextSnapshot = withTrashDelta(
-        { ...snapshot, files: [...snapshot.files, ...restored] },
-        -sumBytes(restored.filter((file) => file.mimeType !== 'application/vnd.google-apps.folder')),
-      );
+      const restoredFiles = restored.filter((file) => file.mimeType !== 'application/vnd.google-apps.folder');
+      const nextSnapshot = withTrashDelta({ ...snapshot, files: [...snapshot.files, ...restored] }, -sumBytes(restoredFiles));
       setSnapshot(nextSnapshot);
       patchDriveIndex(nextSnapshot, restored, []).catch(() => undefined);
       const remaining = batch.items.filter((item) => !restoredRoots.has(item.id));
-      setLastRawTrash(remaining.length ? { ...batch, items: remaining } : undefined);
-      if (result.succeeded.length) {
+      setLastProjectBatch(remaining.length ? { ...batch, items: remaining } : undefined);
+      if (restoredFiles.length) {
         recordActivity({
           type: 'restore',
-          title: 'Đã khôi phục RAW khỏi thùng rác',
-          detail: result.failed.length ? `${result.failed.length} mục chưa khôi phục được.` : 'Khôi phục thành công.',
-          count: restored.length,
+          title: 'Đã khôi phục file của dự án',
+          detail: result.failed.length ? `${result.failed.length} mục chưa khôi phục được.` : 'Khôi phục đủ.',
+          count: restoredFiles.length,
+          bytes: sumBytes(restoredFiles).toString(),
         });
       }
       if (result.failed.length) setMessage(`${result.failed.length} mục chưa khôi phục được. Bấm Hoàn tác để thử lại.`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể khôi phục RAW.');
+      setMessage(error instanceof Error ? error.message : 'Không thể khôi phục file.');
     } finally {
-      setIsRestoringRaw(false);
+      setIsRestoringProjects(false);
     }
   };
 
-  const clearScope = () => {
-    setProjectFilterId(undefined);
-    setFolderFilterId(undefined);
-    setArchiveSafeOnly(false);
-    setSelectedIds(new Set());
-  };
-
-  /** Jump from the Projects tab to that project's (or folder's) files on the cleanup screen. */
-  const openEntryFiles = (entry: ProjectStorageEntry, archiveSafe = false) => {
-    if (entry.tagged) {
-      setProjectFilterId(entry.folder.id);
-      setFolderFilterId(undefined);
-    } else {
-      setFolderFilterId(entry.folder.id);
-      setProjectFilterId(undefined);
-    }
-    setArchiveSafeOnly(archiveSafe);
-    setActiveCategory('overview');
-    setSelectedIds(new Set());
-    setMode('cleanup');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleRequestProjectTrash = (entry: ProjectStorageEntry) => {
-    if (
-      cleanupBlocked
-      || !entry.tagged
-      || !entry.status
-      || entry.status === 'active'
-      || entry.folder.ownedByMe === false
-      || entry.folder.capabilities?.canTrash === false
-    ) return;
-    setPendingProjectTrash(entry);
-  };
-
-  const handleConfirmedProjectTrash = async () => {
-    const project = pendingProjectTrash;
-    if (!project || cleanupBlocked || project.status === 'active') return;
-
-    const descendantIds = collectDescendantIds(snapshot.files, project.folder.id);
-    const backupFiles = snapshot.files.filter((file) => descendantIds.has(file.id));
-    const unownedCount = backupFiles.filter((file) => file.ownedByMe === false).length;
-    if (unownedCount > 0) {
-      setMessage('Project có file không thuộc sở hữu tài khoản hiện tại. Clean đã khóa thao tác nguyên project; hãy review theo file.');
+  /** "Khoá: đang chạy" protects every file below a folder until it is unlocked. */
+  const handleSetProjectLock = (folderId: string, locked: boolean) => {
+    // Use the stored folder, not the Core overlay, so local tags are read as they really are.
+    const folder = snapshot.files.find((file) => file.id === folderId);
+    if (!folder) return;
+    if (foldersById.get(folderId)?.appProperties?.[CORE_SYNCED_PROP] === '1') {
+      setMessage('Trạng thái dự án này lấy từ Hang Đôi OS. Hãy đổi trạng thái ở Hang Đôi OS.');
       return;
     }
-
-    const rootFolder = snapshot.files.find((file) => file.id === project.folder.id) ?? project.folder;
-    setIsTrashingProject(true);
-    setMessage(undefined);
-    setNotice(undefined);
-    setLastTrashBatch([]);
-
-    try {
-      const result = await moveFilesToTrash([rootFolder], () => undefined);
-      if (!result.succeeded.includes(rootFolder.id)) {
-        throw new Error(result.failed[0]?.message || 'Không thể đưa folder project vào thùng rác.');
-      }
-
-      const nextSnapshot = withTrashDelta({
-        ...snapshot,
-        files: snapshot.files.filter((file) => !descendantIds.has(file.id)),
-      }, project.bytes);
-      setSnapshot(nextSnapshot);
-      patchDriveIndex(nextSnapshot, [], [...descendantIds]).catch(() => undefined);
-      setLastProjectTrash({ project, files: backupFiles });
-      setPendingProjectTrash(undefined);
-      if (projectFilterId === project.folder.id || folderFilterId === project.folder.id) clearScope();
-      recordActivity({
-        type: 'cleanup',
-        title: 'Đã đưa toàn bộ project vào thùng rác',
-        detail: project.name,
-        count: project.fileCount,
-        bytes: project.bytes.toString(),
-      });
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể dọn toàn bộ project.');
-    } finally {
-      setIsTrashingProject(false);
-    }
-  };
-
-  const handleUndoProjectTrash = async () => {
-    if (!lastProjectTrash || isMutating) return;
-
-    const { project, files } = lastProjectTrash;
-    const rootFolder = files.find((file) => file.id === project.folder.id) ?? project.folder;
-    setIsRestoringProject(true);
-    setMessage(undefined);
-    setNotice(undefined);
-
-    try {
-      const result = await restoreFilesFromTrash([rootFolder], () => undefined);
-      if (!result.succeeded.includes(rootFolder.id)) {
-        throw new Error(result.failed[0]?.message || 'Không thể khôi phục folder project.');
-      }
-
-      const existing = new Set(snapshot.files.map((file) => file.id));
-      const restoredFiles = files.filter((file) => !existing.has(file.id));
-      const nextSnapshot = withTrashDelta({ ...snapshot, files: [...snapshot.files, ...restoredFiles] }, -project.bytes);
-      setSnapshot(nextSnapshot);
-      patchDriveIndex(nextSnapshot, restoredFiles, []).catch(() => undefined);
-      setLastProjectTrash(undefined);
-      recordActivity({
-        type: 'restore',
-        title: 'Đã khôi phục toàn bộ project',
-        detail: project.name,
-        count: project.fileCount,
-        bytes: project.bytes.toString(),
-      });
-      setNotice(`Đã khôi phục project “${project.name}” khỏi thùng rác.`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể khôi phục project.');
-    } finally {
-      setIsRestoringProject(false);
-    }
-  };
-
-
-  const handleRefreshCore = async () => {
-    setCoreState('loading');
-    setCoreError(undefined);
-    try {
-      const context = await loadCoreContext();
-      setCoreSession(context.session);
-      setCoreProjects(context.projects);
-      setCoreState('connected');
-    } catch (error) {
-      setCoreState('error');
-      setCoreError(error instanceof Error ? error.message : 'Không kết nối được Project Core.');
-    }
+    void saveFolderProperties(folderId, lockAppProperties(folder, locked), {
+      title: locked ? 'Đã khoá dự án (đang chạy)' : 'Đã mở khoá dự án',
+      detail: folder.name,
+    }).catch(() => undefined);
   };
 
   const handleAuditAccess = async () => {
-    const tagged = projectStorage.projects.filter((entry) => entry.tagged);
-    if (!hasDriveData || isCached || !tagged.length || isAuditingAccess) return;
+    // Top-level folders (like "Projects") plus folders marked as projects.
+    const targets = projectStorage.projects;
+    if (!hasDriveData || isCached || !targets.length || isAuditingAccess) return;
 
     setIsAuditingAccess(true);
-    setAuditProgress({ done: 0, total: tagged.length });
+    setAuditProgress({ done: 0, total: targets.length });
     setMessage(undefined);
 
     const next: Record<string, AccessAuditResult> = {};
-    for (let index = 0; index < tagged.length; index += 1) {
-      const project = tagged[index];
+    for (let index = 0; index < targets.length; index += 1) {
+      const project = targets[index];
       try {
         const permissions = await listFilePermissions(project.folder.id);
         next[project.folder.id] = { folderId: project.folder.id, permissions };
@@ -1098,11 +915,11 @@ export function CleanDriveApp() {
         next[project.folder.id] = {
           folderId: project.folder.id,
           permissions: [],
-          error: error instanceof Error ? error.message : 'Không thể đọc quyền project.',
+          error: error instanceof Error ? error.message : 'Không đọc được quyền chia sẻ của folder.',
         };
       }
       setAccessAudits({ ...next });
-      setAuditProgress({ done: index + 1, total: tagged.length });
+      setAuditProgress({ done: index + 1, total: targets.length });
     }
 
     setIsAuditingAccess(false);
@@ -1116,7 +933,7 @@ export function CleanDriveApp() {
       await removeFilePermission(folderId, permission.id);
       recordActivity({
         type: 'permission',
-        title: 'Đã gỡ quyền truy cập project',
+        title: 'Đã gỡ quyền chia sẻ',
         detail: permission.emailAddress || permission.domain || permission.type,
         count: 1,
       });
@@ -1139,21 +956,18 @@ export function CleanDriveApp() {
     }
   };
 
-  const handleReviewArchiveSafe = (folderId: string) => {
-    const entry = projectStorage.projects.find((item) => item.folder.id === folderId);
-    if (!entry) return;
-    setArchiveProjectId(undefined);
-    openEntryFiles(entry, true);
-  };
-
-  const handleSaveProject = async (folderId: string, metadata: ProjectMetadataInput) => {
-    const appProperties = projectAppProperties(metadata);
+  /** Writes folder appProperties (null deletes a key) and mirrors them in the local index. */
+  const saveFolderProperties = async (
+    folderId: string,
+    appProperties: Record<string, string | null>,
+    activity: { title: string; detail: string },
+  ) => {
     if (isMutating) {
       setMessage('Đang chuyển hoặc khôi phục file, chờ xong rồi hãy lưu dự án.');
       throw new Error('Đang có thao tác khác với Google Drive.');
     }
     if (!hasDriveData || isCached) {
-      setMessage('Hãy kết nối và đồng bộ Google Drive trước khi thay đổi metadata project.');
+      setMessage('Hãy kết nối lại Google Drive trước khi khoá hay mở khoá dự án.');
       throw new Error(!hasDriveData ? 'Google Drive chưa được kết nối.' : 'Drive đang ở chế độ cache.');
     }
     setIsSavingProject(true);
@@ -1161,23 +975,21 @@ export function CleanDriveApp() {
     try {
       await updateProjectFolderMetadata(folderId, appProperties);
       const updatedFolder = snapshot.files.find((file) => file.id === folderId);
-      const nextFolder = updatedFolder
-        ? { ...updatedFolder, appProperties: { ...(updatedFolder.appProperties ?? {}), ...appProperties } }
-        : undefined;
+      const merged: Record<string, string> = { ...(updatedFolder?.appProperties ?? {}) };
+      for (const [key, value] of Object.entries(appProperties)) {
+        if (value === null) delete merged[key];
+        else merged[key] = value;
+      }
+      const nextFolder = updatedFolder ? { ...updatedFolder, appProperties: merged } : undefined;
       const nextSnapshot = {
         ...snapshot,
         files: snapshot.files.map((file) => file.id === folderId && nextFolder ? nextFolder : file),
       };
       setSnapshot(nextSnapshot);
       if (nextFolder) patchDriveIndex(nextSnapshot, [nextFolder], []).catch(() => undefined);
-      recordActivity({
-        type: 'project',
-        title: 'Đã cập nhật metadata project',
-        detail: `${metadata.name} · ${metadata.client || 'Không ghi khách hàng'} · ${metadata.status}`,
-        count: 1,
-      });
+      recordActivity({ type: 'project', title: activity.title, detail: activity.detail, count: 1 });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Không thể lưu metadata project.');
+      setMessage(error instanceof Error ? error.message : 'Không lưu được trạng thái dự án.');
       throw error;
     } finally {
       setIsSavingProject(false);
@@ -1267,23 +1079,14 @@ export function CleanDriveApp() {
 
         {hasDriveData ? (
         <nav className="clean-mode-tabs" aria-label="Khu vực Clean Drive">
-          <button type="button" className={mode === 'cleanup' ? 'is-active' : ''} onClick={() => setMode('cleanup')}>
-            <WandSparkles size={16} /> Dọn dẹp
-          </button>
-          <button type="button" className={mode === 'raw' ? 'is-active' : ''} onClick={() => setMode('raw')}>
-            <Aperture size={16} /> RAW theo dự án
+          <button type="button" className={mode === 'overview' ? 'is-active' : ''} onClick={() => setMode('overview')}>
+            <LayoutDashboard size={16} /> Tổng quan
           </button>
           <button type="button" className={mode === 'projects' ? 'is-active' : ''} onClick={() => setMode('projects')}>
             <FolderKanban size={16} /> Dự án
-            {projectStorage.projects.filter((entry) => entry.tagged).length > 0 ? (
-              <b>{projectStorage.projects.filter((entry) => entry.tagged).length}</b>
-            ) : null}
           </button>
-          <button type="button" className={mode === 'access' ? 'is-active' : ''} onClick={() => setMode('access')}>
-            <ShieldAlert size={16} /> Quyền truy cập
-          </button>
-          <button type="button" className={mode === 'activity' ? 'is-active' : ''} onClick={() => setMode('activity')}>
-            <Clock3 size={16} /> Nhật ký
+          <button type="button" className={mode === 'sharing' ? 'is-active' : ''} onClick={() => setMode('sharing')}>
+            <UsersRound size={16} /> Chia sẻ & Nhật ký
           </button>
         </nav>
         ) : null}
@@ -1346,7 +1149,7 @@ export function CleanDriveApp() {
               </div>
             </div>
           </>
-        ) : mode === 'cleanup' ? (
+        ) : mode === 'overview' ? (
           <>
             <StorageSummary
               quota={snapshot.quota}
@@ -1363,22 +1166,11 @@ export function CleanDriveApp() {
                     : 'Chưa có gì cần dọn'}
                 </h2>
                 <p>
-                  Clean chỉ gợi ý, bạn chọn file nào sẽ chuyển vào thùng rác. File gắn sao, mới sửa trong 30 ngày,
-                  file gốc / final và dự án đang chạy luôn được khoá.
+                  Những thứ dọn theo từng file trên toàn Drive: bản trùng, file lớn không thuộc sản xuất (bản ghi màn hình,
+                  file nén, file tải về) và folder rỗng. RAW, video gốc, proxy và file làm việc được dọn theo dự án ở
+                  tab <button type="button" className="text-link" onClick={() => setMode('projects')}>Dự án</button>.
                 </p>
               </div>
-
-              {scopeEntry ? (
-                <div className="scope-banner">
-                  <FolderKanban size={16} aria-hidden="true" />
-                  <span>
-                    {archiveSafeOnly ? 'File an toàn để dọn sau bàn giao trong ' : 'Chỉ hiện file trong '}
-                    <strong>{scopeEntry.name}</strong>
-                    {scopeEntry.client ? ` · ${scopeEntry.client}` : ''}
-                  </span>
-                  <button type="button" onClick={clearScope}>Xem toàn bộ Drive</button>
-                </div>
-              ) : null}
 
               <CategoryNav
                 active={activeCategory}
@@ -1404,6 +1196,7 @@ export function CleanDriveApp() {
                 onToggle={handleToggle}
                 onToggleAll={handleToggleAll}
                 onChooseDuplicateKeeper={handleChooseDuplicateKeeper}
+                locationOf={locationOf}
               />
 
               <CleanupBar
@@ -1426,73 +1219,31 @@ export function CleanDriveApp() {
               Clean Drive chỉ đọc tên, dung lượng và ngày sửa của file, không tải nội dung về. Số dung lượng là ước tính và có thể cập nhật chậm vài phút.
             </footer>
           </>
-        ) : mode === 'raw' ? (
-          rawTree ? (
-            <RawProjectsPanel
-              tree={rawTree}
-              selected={rawSelected}
+        ) : mode === 'projects' ? (
+          projectTree ? (
+            <ProjectsPanel
+              tree={projectTree}
+              selected={projectSelected}
               cleanupBlocked={cleanupBlocked}
-              blockedReason={isCleaningRaw || isRestoringRaw ? undefined : blockedReason}
-              isCleaning={isCleaningRaw}
-              progress={rawProgress.done}
-              progressTotal={rawProgress.total}
-              lastTrash={lastRawTrash}
-              isRestoring={isRestoringRaw}
-              onToggle={toggleRawFolder}
-              onClear={() => setRawSelected(new Set())}
-              onClean={() => setRawPlan(planRawCleanup(snapshot.files, rawSelected))}
-              onUndo={handleUndoRaw}
-              onDismissUndo={() => setLastRawTrash(undefined)}
+              blockedReason={isCleaningProjects || isRestoringProjects ? undefined : blockedReason}
+              isCleaning={isCleaningProjects}
+              progress={projectProgress.done}
+              progressTotal={projectProgress.total}
+              lastTrash={lastProjectBatch}
+              isRestoring={isRestoringProjects}
+              isSavingStatus={isSavingProject}
+              onToggle={toggleProjectFolder}
+              onClear={() => setProjectSelected(new Set())}
+              onClean={() => setCleanupPlan(planFolderCleanup(classifiedFiles, projectSelected))}
+              onUndo={handleUndoProjectCleanup}
+              onDismissUndo={() => setLastProjectBatch(undefined)}
+              onSetLocked={handleSetProjectLock}
             />
           ) : (
-            <PanelLoading label="Đang tính dung lượng RAW theo folder…" />
+            <PanelLoading label="Đang gom file theo dự án…" />
           )
-        ) : mode === 'projects' ? (
-          <Suspense fallback={<PanelLoading label="Đang mở dữ liệu dự án…" />}>
-            <>
-            <CoreIntegrationPanel
-              state={coreState}
-              email={coreSession?.user.email}
-              projectCount={coreProjects.length}
-              linkedCount={projectStorage.projects.filter((entry) => Boolean(entry.coreProjectId)).length}
-              error={coreError}
-              onRefresh={handleRefreshCore}
-            />
-            {archiveProject && archiveSummary ? (
-              <ArchiveReviewPanel
-                project={archiveProject}
-                summary={archiveSummary}
-                onClose={() => setArchiveProjectId(undefined)}
-                onReviewSafe={handleReviewArchiveSafe}
-              />
-            ) : null}
-            <ProjectStoragePanel
-              entries={projectStorage.projects}
-              unclassifiedBytes={projectStorage.unclassifiedBytes}
-              unclassifiedCount={projectStorage.unclassifiedCount}
-              cleanupByProject={projectCleanup}
-              archiveByProject={archiveByProject}
-              coreProjects={coreProjects}
-              coreConnected={coreState === 'connected'}
-              isSaving={isSavingProject}
-              cleanupBlocked={cleanupBlocked}
-              unownedByProject={unownedByProject}
-              lastTrash={lastProjectTrash ? {
-                name: lastProjectTrash.project.name,
-                bytes: lastProjectTrash.project.bytes,
-                count: lastProjectTrash.project.fileCount,
-              } : undefined}
-              isRestoring={isRestoringProject}
-              onSave={handleSaveProject}
-              onOpenArchive={setArchiveProjectId}
-              onOpenFiles={(entry) => openEntryFiles(entry)}
-              onTrashProject={handleRequestProjectTrash}
-              onUndoTrash={handleUndoProjectTrash}
-            />
-            </>
-          </Suspense>
-        ) : mode === 'access' ? (
-          <Suspense fallback={<PanelLoading label="Đang mở quyền truy cập…" />}>
+        ) : (
+          <Suspense fallback={<PanelLoading label="Đang mở chia sẻ và nhật ký…" />}>
           <AccessPanel
             projects={projectStorage.projects}
             files={effectiveFiles}
@@ -1506,10 +1257,7 @@ export function CleanDriveApp() {
             onAudit={handleAuditAccess}
             onRevoke={handleRevokePermission}
           />
-          </Suspense>
-        ) : (
-          <Suspense fallback={<PanelLoading label="Đang mở nhật ký…" />}>
-            <ActivityPanel entries={activityLog} />
+          <ActivityPanel entries={activityLog} />
           </Suspense>
         )}
       </main>
@@ -1531,28 +1279,12 @@ export function CleanDriveApp() {
         </Suspense>
       ) : null}
 
-      {pendingProjectTrash ? (
-        <Suspense fallback={null}>
-          <ProjectTrashDialog
-            project={pendingProjectTrash}
-            descendantCount={collectDescendantIds(snapshot.files, pendingProjectTrash.folder.id).size}
-            unownedCount={snapshot.files.filter((file) =>
-              collectDescendantIds(snapshot.files, pendingProjectTrash.folder.id).has(file.id)
-              && file.ownedByMe === false
-            ).length}
-            isWorking={isTrashingProject}
-            onCancel={() => setPendingProjectTrash(undefined)}
-            onConfirm={handleConfirmedProjectTrash}
-          />
-        </Suspense>
-      ) : null}
-
-      {rawPlan ? (
-        <RawCleanupDialog
-          plan={rawPlan}
-          folders={rawChosenFolders()}
-          onCancel={() => setRawPlan(undefined)}
-          onConfirm={handleConfirmedRawCleanup}
+      {cleanupPlan ? (
+        <ProjectCleanupDialog
+          plan={cleanupPlan}
+          folders={chosenProjectFolders()}
+          onCancel={() => setCleanupPlan(undefined)}
+          onConfirm={handleConfirmedProjectCleanup}
         />
       ) : null}
 

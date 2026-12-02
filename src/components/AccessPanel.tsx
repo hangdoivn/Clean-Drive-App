@@ -45,9 +45,9 @@ const roleLabel: Record<string, string> = {
 const riskLabel = {
   critical: 'Nguy cơ cao',
   high: 'Quyền rộng',
-  medium: 'Theo domain',
+  medium: 'Cả tổ chức',
   safe: 'An toàn',
-  unknown: 'Chưa audit',
+  unknown: 'Chưa kiểm tra',
 } as const;
 
 function permissionLabel(permission: DrivePermission): string {
@@ -59,10 +59,10 @@ function permissionLabel(permission: DrivePermission): string {
 }
 
 function permissionKind(permission: DrivePermission): string {
-  if (permission.type === 'anyone') return 'Public';
-  if (permission.type === 'domain') return 'Domain';
+  if (permission.type === 'anyone') return 'Công khai';
+  if (permission.type === 'domain') return 'Cả tổ chức';
   if (permission.type === 'group') return 'Nhóm';
-  if (permission.role === 'owner') return 'Owner';
+  if (permission.role === 'owner') return 'Chủ sở hữu';
   return 'Người dùng';
 }
 
@@ -93,7 +93,8 @@ export function AccessPanel({
   const [offboardingEmail, setOffboardingEmail] = useState('');
   const [pending, setPending] = useState<{ folderId: string; projectName: string; permission: DrivePermission }>();
 
-  const taggedProjects = projects.filter((project) => project.tagged);
+  // Top-level folders and folders marked as projects, as passed in.
+  const taggedProjects = projects;
   const projectById = new Map(taggedProjects.map((project) => [project.folder.id, project]));
 
   const allPermissions = useMemo(() => {
@@ -167,28 +168,27 @@ export function AccessPanel({
     <section className="access-page">
       <div className="access-summary">
         <div>
-          <span>Project đã audit</span>
+          <span>Folder đã kiểm tra</span>
           <strong>{auditedCount}/{taggedProjects.length}</strong>
         </div>
         <div className={criticalProjects ? 'is-danger' : ''}>
-          <span>Công khai có quyền sửa</span>
+          <span>Ai có link cũng sửa được</span>
           <strong>{criticalProjects}</strong>
         </div>
         <div className={broadProjects ? 'is-warning' : ''}>
-          <span>Project có quyền rộng</span>
+          <span>Folder chia sẻ rộng</span>
           <strong>{broadProjects}</strong>
         </div>
         <div className={nonOwnedCount ? 'is-warning' : ''}>
-          <span>File không thuộc sở hữu bạn</span>
+          <span>File người khác sở hữu</span>
           <strong>{nonOwnedCount.toLocaleString('vi-VN')}</strong>
         </div>
       </div>
 
       <div className="access-toolbar">
         <div>
-          <p className="eyebrow"><ShieldAlert size={14} /> Access Audit</p>
-          <h2>Quyền truy cập project</h2>
-          <p>Audit ở cấp folder project. Quyền kế thừa được đánh dấu riêng và phải xử lý tại folder nguồn.</p>
+          <h2><ShieldAlert size={18} aria-hidden="true" /> Ai đang xem được Drive của bạn?</h2>
+          <p>Kiểm tra quyền chia sẻ của các folder lớn (như Projects) và các dự án đã khoá. Quyền “kế thừa” đến từ folder cha nên phải gỡ ở folder đó.</p>
         </div>
         <button
           className="connect-button"
@@ -197,15 +197,15 @@ export function AccessPanel({
           onClick={onAudit}
         >
           {isAuditing ? <RefreshCw className="spin" size={16} /> : <ShieldAlert size={16} />}
-          {isAuditing ? `Đang quét ${auditProgress.done}/${auditProgress.total}` : 'Quét quyền project'}
+          {isAuditing ? `Đang quét ${auditProgress.done}/${auditProgress.total}` : 'Kiểm tra quyền chia sẻ'}
         </button>
       </div>
 
       {taggedProjects.length === 0 ? (
         <div className="access-empty">
           <UsersRound size={30} />
-          <strong>Chưa có project được thiết lập</strong>
-          <span>Vào tab Dự án và đánh dấu folder project trước khi audit quyền.</span>
+          <strong>Chưa có folder nào để kiểm tra</strong>
+          <span>Đồng bộ Drive rồi thử lại.</span>
         </div>
       ) : (
         <>
@@ -213,8 +213,8 @@ export function AccessPanel({
             <div className="offboarding-card__intro">
               <span className="offboarding-icon"><UserMinus size={19} /></span>
               <div>
-                <strong>Offboarding access</strong>
-                <span>Rà soát quyền project và ownership Drive theo một email cụ thể.</span>
+                <strong>Khi có người nghỉ việc</strong>
+                <span>Nhập email của họ để xem còn folder nào chia sẻ cho họ và còn file nào họ sở hữu cần chuyển lại.</span>
               </div>
             </div>
             <label className="offboarding-search">
@@ -240,22 +240,22 @@ export function AccessPanel({
                   <div className={auditComplete ? 'is-done' : 'is-pending'}>
                     {auditComplete ? <Check size={15} /> : <CircleDashed size={15} />}
                     <span>
-                      <strong>Audit đầy đủ project</strong>
-                      <small>{auditComplete ? 'Tất cả project đã được kiểm tra.' : `Còn ${taggedProjects.length - auditedCount} project chưa audit.`}</small>
+                      <strong>Đã kiểm tra hết các folder</strong>
+                      <small>{auditComplete ? 'Mọi folder đã được kiểm tra.' : `Còn ${taggedProjects.length - auditedCount} folder chưa kiểm tra.`}</small>
                     </span>
                   </div>
                   <div className={offboardingMatches.length === 0 && auditComplete ? 'is-done' : 'is-pending'}>
                     {offboardingMatches.length === 0 && auditComplete ? <Check size={15} /> : <CircleDashed size={15} />}
                     <span>
-                      <strong>Quyền trực tiếp trên project</strong>
-                      <small>{offboardingMatches.length === 0 ? 'Không còn quyền trực tiếp được tìm thấy.' : `Còn ${offboardingMatches.length} quyền cần xử lý.`}</small>
+                      <strong>Còn được chia sẻ trực tiếp</strong>
+                      <small>{offboardingMatches.length === 0 ? 'Không còn folder nào chia sẻ trực tiếp cho email này.' : `Còn ${offboardingMatches.length} chỗ cần gỡ quyền.`}</small>
                     </span>
                   </div>
                   <div className={ownershipMatches.length === 0 ? 'is-done' : 'is-pending'}>
                     {ownershipMatches.length === 0 ? <Check size={15} /> : <CircleDashed size={15} />}
                     <span>
-                      <strong>Ownership file</strong>
-                      <small>{ownershipMatches.length === 0 ? 'Không thấy file nào trong snapshot do email này sở hữu.' : `Còn ${ownershipMatches.length} file cần bàn giao ownership.`}</small>
+                      <strong>File họ còn sở hữu</strong>
+                      <small>{ownershipMatches.length === 0 ? 'Không thấy file nào do email này sở hữu.' : `Còn ${ownershipMatches.length} file cần chuyển quyền sở hữu.`}</small>
                     </span>
                   </div>
                 </div>
@@ -263,16 +263,16 @@ export function AccessPanel({
                 <div className={offboardingReady ? 'offboarding-status is-ready' : 'offboarding-status'}>
                   {offboardingReady ? <CheckCircle2 size={17} /> : <AlertTriangle size={17} />}
                   <div>
-                    <strong>{offboardingReady ? 'Có thể đóng quyền Drive' : 'Chưa nên đóng offboarding'}</strong>
+                    <strong>{offboardingReady ? 'Đã gỡ xong' : 'Còn việc cần xử lý'}</strong>
                     <span>{offboardingReady
-                      ? 'Không còn quyền project hoặc ownership được phát hiện trong dữ liệu hiện tại.'
-                      : 'Xử lý các mục còn vướng bên dưới rồi audit lại.'}</span>
+                      ? 'Email này không còn được chia sẻ folder nào và không sở hữu file nào trong dữ liệu hiện tại.'
+                      : 'Xử lý các mục bên dưới rồi kiểm tra lại.'}</span>
                   </div>
                 </div>
 
                 {offboardingMatches.length > 0 ? (
                   <div className="offboarding-section">
-                    <strong>Quyền project còn lại</strong>
+                    <strong>Folder còn chia sẻ cho email này</strong>
                     {offboardingMatches.map(({ folderId, permission }) => {
                       const project = projectById.get(folderId);
                       const inherited = isInheritedPermission(permission);
@@ -297,7 +297,7 @@ export function AccessPanel({
                               <UserMinus size={14} /> Gỡ quyền
                             </button>
                           ) : inherited ? (
-                            <span className="offboarding-inherited">Xử lý ở folder nguồn</span>
+                            <span className="offboarding-inherited">Gỡ ở folder cha</span>
                           ) : null}
                         </div>
                       );
@@ -307,7 +307,7 @@ export function AccessPanel({
 
                 {ownershipMatches.length > 0 ? (
                   <div className="offboarding-section">
-                    <strong>File cần bàn giao ownership</strong>
+                    <strong>File cần chuyển quyền sở hữu</strong>
                     {ownershipMatches.slice(0, 8).map((file) => (
                       <div className="ownership-match" key={file.id}>
                         <div>
@@ -331,12 +331,12 @@ export function AccessPanel({
           <div className="access-list-card">
             <div className="access-list-header">
               <div>
-                <strong>Project đã thiết lập</strong>
-                <span>Ưu tiên project có quyền public/domain trước.</span>
+                <strong>Các folder</strong>
+                <span>Folder chia sẻ công khai hoặc cho cả tổ chức hiện lên trước.</span>
               </div>
               <label className="search-box project-search">
                 <Search size={16} />
-                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm project" />
+                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Tìm folder" />
               </label>
             </div>
 
@@ -357,7 +357,7 @@ export function AccessPanel({
                         </span>
                       </div>
                       {!audit ? (
-                        <span className="access-state">Chưa audit</span>
+                        <span className="access-state">Chưa kiểm tra</span>
                       ) : audit.error ? (
                         <span className="access-state is-error"><AlertTriangle size={13} /> Lỗi</span>
                       ) : risk.level === 'safe' ? (
@@ -409,9 +409,9 @@ export function AccessPanel({
                         })}
                       </div>
                     ) : audit ? (
-                      <div className="permission-empty">Không có quyền bổ sung được trả về cho folder này.</div>
+                      <div className="permission-empty">Folder này chưa chia sẻ cho ai khác.</div>
                     ) : (
-                      <div className="permission-empty">Bấm “Quét quyền project” để kiểm tra.</div>
+                      <div className="permission-empty">Bấm “Kiểm tra quyền chia sẻ” để xem.</div>
                     )}
                   </article>
                 );

@@ -28,7 +28,7 @@ export class AppErrorBoundary extends Component<Props, State> {
         <p className="eyebrow">Clean Drive</p>
         <h1>Ứng dụng gặp lỗi hiển thị.</h1>
         <p>
-          Google Drive không bị thay đổi bởi lỗi giao diện này. Tải lại trang để khôi phục metadata cache
+          Google Drive không bị thay đổi bởi lỗi giao diện này. Tải lại trang để mở lại dữ liệu đã lưu
           và tiếp tục.
         </p>
         <button type="button" onClick={this.reload}>

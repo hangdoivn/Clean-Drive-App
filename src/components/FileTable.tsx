@@ -21,6 +21,8 @@ type FileTableProps = {
   onToggle: (file: ClassifiedFile) => void;
   onToggleAll: (files: ClassifiedFile[]) => void;
   onChooseDuplicateKeeper: (groupId: string, fileId: string) => void;
+  /** Folder path shown under each file name, e.g. "Projects › 2024 › Pullman". */
+  locationOf: (file: ClassifiedFile) => string;
 };
 
 const LARGE_OPTIONS = [
@@ -31,56 +33,40 @@ const LARGE_OPTIONS = [
   { value: 5_000_000_000, label: '5 GB' },
 ];
 
-const OLD_OPTIONS = [
-  { value: 180, label: '6 tháng' },
-  { value: 365, label: '1 năm' },
-  { value: 730, label: '2 năm' },
-  { value: 1095, label: '3 năm' },
-];
-
 const kindLabels: Record<FileKind, string> = {
   video: 'Video',
-  'photo-raw': 'Photo RAW',
-  image: 'Hình ảnh',
-  design: 'Design',
-  'editing-project': 'Project edit',
-  archive: 'Archive',
+  'photo-raw': 'Ảnh RAW',
+  image: 'Ảnh',
+  design: 'File thiết kế',
+  'editing-project': 'File dựng',
+  archive: 'File nén',
   document: 'Tài liệu',
   folder: 'Folder',
   other: 'Khác',
 };
 
-function reasonLabel(file: ClassifiedFile, oldFileDays: number): string {
+function reasonLabel(file: ClassifiedFile): string {
   if (file.categories.includes('duplicate')) {
     return file.duplicateRole === 'keep'
-      ? `Bản giữ lại · ${file.duplicateCount} bản giống nhau`
-      : `Có thể dọn · ${file.duplicateCount} bản giống nhau`;
+      ? `Bản được giữ · có ${(file.duplicateCount ?? 1) - 1} bản trùng`
+      : `Bản trùng · có ${(file.duplicateCount ?? 2) - 1} bản giống hệt`;
   }
-  if (file.categories.includes('large')) return 'File dung lượng lớn';
-  if (file.categories.includes('old')) {
-    const years = oldFileDays / 365;
-    return years >= 1
-      ? `Không hoạt động hơn ${Number.isInteger(years) ? years : years.toFixed(1)} năm`
-      : 'Không hoạt động hơn 6 tháng';
-  }
-  if (file.categories.includes('empty')) return 'Không có file bên trong';
-  return 'Đề xuất xem lại';
+  if (file.categories.includes('large')) return `${kindLabels[file.kind]} lớn`;
+  if (file.categories.includes('empty')) return 'Folder không chứa gì';
+  return 'Nên xem lại';
 }
 
 function categoryDescription(category: CategoryId, rules: CleanupRules): string {
   const large = LARGE_OPTIONS.find((option) => option.value === rules.largeFileBytes)?.label ?? formatBytes(BigInt(rules.largeFileBytes));
-  const old = OLD_OPTIONS.find((option) => option.value === rules.oldFileDays)?.label ?? `${rules.oldFileDays} ngày`;
   switch (category) {
     case 'duplicate':
-      return 'File giống hệt nhau về nội dung. Mỗi nhóm giữ lại 1 bản; bấm “Giữ bản này” để đổi bản được giữ.';
+      return 'File giống hệt nhau về nội dung, kể cả RAW hay video. Mỗi nhóm luôn giữ lại 1 bản; bấm “Giữ bản này” để chọn bản được giữ.';
     case 'large':
-      return `File từ ${large} trở lên, lớn nhất ở trên.`;
-    case 'old':
-      return `File không ai mở hay sửa trong ${old} trở lên.`;
+      return `File từ ${large} không phải RAW, video gốc, proxy, file làm việc hay Final: bản ghi màn hình, file nén, file tải về…`;
     case 'empty':
       return 'Folder không chứa file hay folder con nào.';
     default:
-      return 'Mọi file nên xem lại, file dọn được và lớn nhất ở trên. File có ổ khoá được bảo vệ nên không chọn được.';
+      return 'Bản trùng, file lớn khác và folder rỗng, lớn nhất ở trên. Dòng có ổ khoá được giữ nguyên.';
   }
 }
 
@@ -105,6 +91,7 @@ export function FileTable({
   onToggle,
   onToggleAll,
   onChooseDuplicateKeeper,
+  locationOf,
 }: FileTableProps) {
   const [query, setQuery] = useState('');
   const [renderLimit, setRenderLimit] = useState(120);
@@ -149,7 +136,6 @@ export function FileTable({
   const renderedDuplicateGroups = duplicateGroups.slice(0, Math.max(20, Math.floor(renderLimit / 4)));
 
   const showLargeRule = activeCategory === 'overview' || activeCategory === 'large';
-  const showOldRule = activeCategory === 'overview' || activeCategory === 'old';
 
   return (
     <section className="files-card" aria-labelledby="files-title">
@@ -157,12 +143,12 @@ export function FileTable({
         <p id="files-title" className="files-card__lead">{categoryDescription(activeCategory, rules)}</p>
 
         <div className="files-toolbar">
-          {showLargeRule || showOldRule ? (
+          {showLargeRule ? (
             <div className="table-rules" aria-label="Ngưỡng gợi ý dọn">
               <SlidersHorizontal size={15} aria-hidden="true" />
               {showLargeRule ? (
                 <label>
-                  <span>File lớn từ</span>
+                  <span>File lớn khác từ</span>
                   <select
                     value={rules.largeFileBytes}
                     onChange={(event) => onRulesChange({ ...rules, largeFileBytes: Number(event.target.value) })}
@@ -173,19 +159,7 @@ export function FileTable({
                   </select>
                 </label>
               ) : null}
-              {showOldRule ? (
-                <label>
-                  <span>Không mở từ</span>
-                  <select
-                    value={rules.oldFileDays}
-                    onChange={(event) => onRulesChange({ ...rules, oldFileDays: Number(event.target.value) })}
-                  >
-                    {OLD_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
+
             </div>
           ) : null}
 
@@ -256,7 +230,7 @@ export function FileTable({
                           <div>
                             <strong>{file.name}</strong>
                             <span>
-                              {file.project?.name || kindLabels[file.kind]}
+                              {locationOf(file)}
                               {' · '}<a href={driveLink(file)} target="_blank" rel="noreferrer">Mở Drive <ExternalLink size={10} /></a>
                             </span>
                           </div>
@@ -336,6 +310,7 @@ export function FileTable({
                   <FileIcon mimeType={file.mimeType} />
                   <span>
                     <strong>{file.name}</strong>
+                    <span className="file-location" title={locationOf(file)}>{locationOf(file)}</span>
                     <span className="file-meta-line">
                       <small className="file-kind-chip">{kindLabels[file.kind]}</small>
                       <a href={driveLink(file)} target="_blank" rel="noreferrer">
@@ -349,7 +324,7 @@ export function FileTable({
                     <span className="protection-label" title={disabled}>
                       <LockKeyhole size={14} /> {file.duplicateRole === 'keep' ? 'Giữ lại' : 'Được bảo vệ'}
                     </span>
-                  ) : reasonLabel(file, rules.oldFileDays)}
+                  ) : reasonLabel(file)}
                 </div>
                 <div role="cell" className="date-cell">{formatDate(file.viewedByMeTime || file.modifiedTime)}</div>
                 <div role="cell" className="size-cell align-right">{formatBytes(file.bytes)}</div>

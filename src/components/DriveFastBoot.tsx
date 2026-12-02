@@ -17,7 +17,7 @@ export function DriveFastBoot({ summary }: Props) {
       <div className="fast-boot__head">
         <span><RefreshCw className="spin" size={18} /></span>
         <div>
-          <strong>Đang mở index Drive…</strong>
+          <strong>Đang mở dữ liệu Drive lần trước…</strong>
           <small>
             {summary.email}
             {summary.lastSyncedAt ? ` · ${new Date(summary.lastSyncedAt).toLocaleString('vi-VN')}` : ''}
@@ -26,9 +26,8 @@ export function DriveFastBoot({ summary }: Props) {
       </div>
       <div className="fast-boot__stats">
         <div><HardDrive size={15} /><span>Đã dùng</span><strong>{formatBytes(usage)}{limit ? ` / ${formatBytes(limit)}` : ''}</strong></div>
-        <div><Database size={15} /><span>Metadata</span><strong>{summary.fileCount.toLocaleString('vi-VN')} file</strong></div>
-        <div><span>Thu hồi</span><strong>{formatBytes(bytes(summary.recoverableBytes))}</strong></div>
-        <div><span>Active project</span><strong>{formatBytes(bytes(summary.activeProjectBytes))}</strong></div>
+        <div><Database size={15} /><span>Đã quét</span><strong>{summary.fileCount.toLocaleString('vi-VN')} file</strong></div>
+        <div><span>Dọn nhanh được</span><strong>{formatBytes(bytes(summary.recoverableBytes))}</strong></div>
       </div>
     </section>
   );
