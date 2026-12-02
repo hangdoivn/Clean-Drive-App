@@ -38,3 +38,15 @@ export function driveLink(file: { id: string; mimeType: string; webViewLink?: st
     ? `https://drive.google.com/drive/folders/${id}`
     : `https://drive.google.com/open?id=${id}`;
 }
+
+/** "3 ngày trước", "5 tháng trước", "1 năm 8 tháng trước". */
+export function formatAge(timestamp: number, now = Date.now()): string {
+  const days = Math.max(0, Math.floor((now - timestamp) / 86_400_000));
+  if (days < 1) return 'hôm nay';
+  if (days < 31) return `${days} ngày trước`;
+  const months = Math.floor(days / 30.44);
+  if (months < 12) return `${months} tháng trước`;
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  return rest ? `${years} năm ${rest} tháng trước` : `${years} năm trước`;
+}
