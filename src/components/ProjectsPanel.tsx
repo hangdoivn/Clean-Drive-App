@@ -223,7 +223,9 @@ export function ProjectsPanel({
               <a className="ghost-action" href={driveLink(tree.byId.get(currentId)!)} target="_blank" rel="noreferrer">
                 Mở trong Drive <ExternalLink size={14} />
               </a>
-              {current.locked && current.status !== 'active' ? (
+              {current.coreControlled ? (
+                <span className="project-card__note">Trạng thái theo Hang Đôi OS</span>
+              ) : current.locked && current.status !== 'active' ? (
                 <span className="project-card__note">Folder cha đang khoá</span>
               ) : (
                 <button

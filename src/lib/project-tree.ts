@@ -1,5 +1,5 @@
 import type { ClassifiedFile, DriveFile, ProjectStatus } from '../types';
-import { isProjectFolder, readProjectStatus } from './projects';
+import { CORE_SYNCED_PROP, isProjectFolder, readProjectStatus } from './projects';
 
 /**
  * Drive seen the way a production studio works: folder by folder (project, shoot), with each
@@ -59,6 +59,8 @@ export type ProjectFolderStats = {
   status?: ProjectStatus;
   /** The folder or one above it is marked "Đang chạy". */
   locked: boolean;
+  /** Its status comes from Hang Đôi OS, so it cannot be locked or unlocked here. */
+  coreControlled: boolean;
 };
 
 export type ProjectTree = {
@@ -149,6 +151,7 @@ export function buildProjectTree(files: ClassifiedFile[]): ProjectTree {
         subfolderIds: [],
         status,
         locked: false,
+        coreControlled: folder.appProperties?.[CORE_SYNCED_PROP] === '1',
       };
       folders.set(folder.id, stats);
     }

@@ -152,6 +152,8 @@ export function applyCoreProjectOverlay(files: DriveFile[], coreProjects: CorePr
         [PROJECT_NAME_PROP]: project.name,
         [PROJECT_CLIENT_PROP]: project.client?.companyName || file.appProperties?.[PROJECT_CLIENT_PROP] || '',
         [PROJECT_STATUS_PROP]: mapCoreProjectStatus(project.currentStatus || project.status),
+        // Status is owned by Hang Đôi OS here; the app must not offer to change it locally.
+        hangdoiCoreSynced: '1',
       },
     };
   });

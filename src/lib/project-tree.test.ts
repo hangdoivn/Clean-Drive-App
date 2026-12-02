@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { classifyFiles } from './classify';
 import { bucketOf, buildProjectTree, planFolderCleanup, selectionTotals } from './project-tree';
+import { lockAppProperties } from './projects';
+import { applyCoreProjectOverlay } from './hangdoi-core';
 import type { DriveFile } from '../types';
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -148,5 +150,47 @@ describe('planFolderCleanup', () => {
 
   it('does nothing when no folder is ticked', () => {
     expect(planFolderCleanup(drive, []).items).toEqual([]);
+  });
+});
+
+describe('locking a folder', () => {
+  const withProps = (files: DriveFile[], id: string, props: Record<string, string | null>) => files.map((item) => {
+    if (item.id !== id) return item;
+    const merged: Record<string, string> = { ...(item.appProperties ?? {}) };
+    for (const [key, value] of Object.entries(props)) {
+      if (value === null) delete merged[key];
+      else merged[key] = value;
+    }
+    return { ...item, appProperties: merged };
+  });
+  const raw: DriveFile[] = [
+    folder('shoot'),
+    folder('final', 'shoot', { name: 'Final' }),
+    file('f1', 'DSC001.jpg', 'final', 8, '2024-05-01T00:00:00Z', { mimeType: 'image/jpeg' }),
+  ];
+
+  it('keeps Final files Final while a plain "Final" folder is locked and after it is unlocked', () => {
+    const locked = withProps(raw, 'final', lockAppProperties(raw[1], true));
+    expect(bucketOf(classify(locked).find((item) => item.id === 'f1')!)).toBe('final');
+    expect(planFolderCleanup(classify(locked), ['shoot']).items).toEqual([]);
+
+    const unlocked = withProps(locked, 'final', lockAppProperties(locked[1], false));
+    expect(unlocked[1].appProperties).toEqual({});
+    const files = classify(unlocked);
+    expect(bucketOf(files.find((item) => item.id === 'f1')!)).toBe('final');
+    expect(planFolderCleanup(files, ['shoot']).items).toEqual([]);
+  });
+
+  it('marks a real project delivered when unlocked, keeping its tag', () => {
+    const project = folder('p', undefined, { appProperties: { hangdoiProject: '1', hangdoiStatus: 'active', hangdoiProjectName: 'Akimitsu' } });
+    expect(lockAppProperties(project, false)).toEqual({ hangdoiStatus: 'delivered' });
+  });
+
+  it('flags folders whose status comes from Hang Đôi OS', () => {
+    const linked = [folder('core', undefined, { appProperties: { hangdoiProject: '1', hangdoiProjectId: 'p-1', hangdoiStatus: 'active' } }), file('c1', 'A.ARW', 'core', 40)];
+    const overlaid = applyCoreProjectOverlay(linked, [{ id: 'p-1', name: 'Core', status: 'delivered' } as never]);
+    const tree = buildProjectTree(classify(overlaid));
+    expect(tree.folders.get('core')).toMatchObject({ coreControlled: true, status: 'delivered', locked: false });
+    expect(buildProjectTree(classify(linked)).folders.get('core')!.coreControlled).toBe(false);
   });
 });

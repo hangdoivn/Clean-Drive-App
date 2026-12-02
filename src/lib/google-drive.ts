@@ -332,7 +332,8 @@ export async function emptyTrash(): Promise<void> {
 
 export async function updateProjectFolderMetadata(
   folderId: string,
-  appProperties: Record<string, string>,
+  /** A null value deletes that key. */
+  appProperties: Record<string, string | null>,
 ): Promise<void> {
   await withToken(WRITE_SCOPE, (token) => withBackoff(() => driveFetch(
     `/files/${encodeURIComponent(folderId)}?fields=id,appProperties`,

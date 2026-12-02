@@ -35,7 +35,7 @@ import {
   storageByKind,
   totalBytes,
 } from './lib/classify';
-import { buildProjectStorage, projectAppProperties, projectMetadataFromFolder } from './lib/projects';
+import { buildProjectStorage, CORE_SYNCED_PROP, lockAppProperties } from './lib/projects';
 import { applyCoreProjectOverlay, loadCoreContext } from './lib/hangdoi-core';
 import { appendActivityLog, loadActivityLog } from './lib/activity-log';
 import { clearDriveIndex, loadLastDriveIndex, patchDriveIndex, saveDriveIndex } from './lib/drive-index';
@@ -63,7 +63,6 @@ import type {
   DriveFile,
   DrivePermission,
   DriveSnapshot,
-  ProjectMetadataInput,
   StorageQuota,
 } from './types';
 
@@ -882,17 +881,18 @@ export function CleanDriveApp() {
     }
   };
 
-  /** "Khoá: đang chạy" protects every file of a project; unlocking marks it delivered. */
+  /** "Khoá: đang chạy" protects every file below a folder until it is unlocked. */
   const handleSetProjectLock = (folderId: string, locked: boolean) => {
-    const folder = foldersById.get(folderId);
+    // Use the stored folder, not the Core overlay, so local tags are read as they really are.
+    const folder = snapshot.files.find((file) => file.id === folderId);
     if (!folder) return;
-    const meta = projectMetadataFromFolder(folder);
-    void handleSaveProject(folderId, {
-      name: meta.name || folder.name,
-      client: meta.client ?? '',
-      status: locked ? 'active' : 'delivered',
-      coreProjectId: meta.coreProjectId,
-      retentionPolicyId: meta.retentionPolicyId ?? 'internal',
+    if (foldersById.get(folderId)?.appProperties?.[CORE_SYNCED_PROP] === '1') {
+      setMessage('Trạng thái dự án này lấy từ Hang Đôi OS. Hãy đổi trạng thái ở Hang Đôi OS.');
+      return;
+    }
+    void saveFolderProperties(folderId, lockAppProperties(folder, locked), {
+      title: locked ? 'Đã khoá dự án (đang chạy)' : 'Đã mở khoá dự án',
+      detail: folder.name,
     }).catch(() => undefined);
   };
 
@@ -956,8 +956,12 @@ export function CleanDriveApp() {
     }
   };
 
-  const handleSaveProject = async (folderId: string, metadata: ProjectMetadataInput) => {
-    const appProperties = projectAppProperties(metadata);
+  /** Writes folder appProperties (null deletes a key) and mirrors them in the local index. */
+  const saveFolderProperties = async (
+    folderId: string,
+    appProperties: Record<string, string | null>,
+    activity: { title: string; detail: string },
+  ) => {
     if (isMutating) {
       setMessage('Đang chuyển hoặc khôi phục file, chờ xong rồi hãy lưu dự án.');
       throw new Error('Đang có thao tác khác với Google Drive.');
@@ -971,21 +975,19 @@ export function CleanDriveApp() {
     try {
       await updateProjectFolderMetadata(folderId, appProperties);
       const updatedFolder = snapshot.files.find((file) => file.id === folderId);
-      const nextFolder = updatedFolder
-        ? { ...updatedFolder, appProperties: { ...(updatedFolder.appProperties ?? {}), ...appProperties } }
-        : undefined;
+      const merged: Record<string, string> = { ...(updatedFolder?.appProperties ?? {}) };
+      for (const [key, value] of Object.entries(appProperties)) {
+        if (value === null) delete merged[key];
+        else merged[key] = value;
+      }
+      const nextFolder = updatedFolder ? { ...updatedFolder, appProperties: merged } : undefined;
       const nextSnapshot = {
         ...snapshot,
         files: snapshot.files.map((file) => file.id === folderId && nextFolder ? nextFolder : file),
       };
       setSnapshot(nextSnapshot);
       if (nextFolder) patchDriveIndex(nextSnapshot, [nextFolder], []).catch(() => undefined);
-      recordActivity({
-        type: 'project',
-        title: metadata.status === 'active' ? 'Đã khoá dự án (đang chạy)' : 'Đã mở khoá dự án',
-        detail: metadata.name,
-        count: 1,
-      });
+      recordActivity({ type: 'project', title: activity.title, detail: activity.detail, count: 1 });
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Không lưu được trạng thái dự án.');
       throw error;
