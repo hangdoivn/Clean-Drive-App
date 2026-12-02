@@ -139,9 +139,9 @@ export function classifyProductionRole(
 }
 
 export function productionProtectionReason(role: ProductionRole): string | undefined {
-  if (role === 'final') return 'Final/Master — giữ mặc định';
-  if (role === 'source') return 'Source/RAW — cần review project trước khi dọn';
-  if (role === 'working') return 'Working/Edit — cần review project trước khi dọn';
+  if (role === 'final') return 'Final đã giao: luôn giữ';
+  if (role === 'source') return 'RAW, video gốc: dọn theo dự án ở tab Dự án';
+  if (role === 'working') return 'File làm việc: dọn theo dự án ở tab Dự án';
   return undefined;
 }
 

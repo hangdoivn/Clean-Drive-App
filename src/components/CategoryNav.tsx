@@ -11,8 +11,7 @@ type CategoryNavProps = {
 const items: { id: CategoryId; label: string }[] = [
   { id: 'overview', label: 'Tất cả' },
   { id: 'duplicate', label: 'Bản trùng' },
-  { id: 'large', label: 'File lớn' },
-  { id: 'old', label: 'Lâu không mở' },
+  { id: 'large', label: 'File lớn khác' },
   { id: 'empty', label: 'Folder rỗng' },
 ];
 

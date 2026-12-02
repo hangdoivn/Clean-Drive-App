@@ -23,13 +23,6 @@ const LARGE_OPTIONS = [
   { value: 5_000_000_000, label: '5 GB' },
 ];
 
-const OLD_OPTIONS = [
-  { value: 180, label: '6 tháng' },
-  { value: 365, label: '1 năm' },
-  { value: 730, label: '2 năm' },
-  { value: 1095, label: '3 năm' },
-];
-
 export function SettingsDialog({
   email,
   lastSyncedAt,
@@ -58,9 +51,8 @@ export function SettingsDialog({
       <div className="settings-dialog__head">
         <span><Settings2 size={20} /></span>
         <div>
-          <p className="eyebrow">Clean Drive</p>
-          <h2>Cài đặt vận hành</h2>
-          <p>Thiết lập local trên thiết bị này. Safety rules cốt lõi luôn được khóa.</p>
+          <h2>Cài đặt</h2>
+          <p>Chỉ áp dụng trên máy này. Các quy tắc an toàn bên dưới luôn bật.</p>
         </div>
       </div>
 
@@ -68,14 +60,14 @@ export function SettingsDialog({
         <div className="settings-section__head">
           <Database size={16} />
           <div>
-            <strong>Google Drive & metadata index</strong>
+            <strong>Tài khoản Google Drive</strong>
             <span>{email || 'Chưa kết nối Google Drive'}</span>
           </div>
         </div>
         <div className="settings-status-grid">
           <div>
             <span>Trạng thái</span>
-            <strong>{isCached ? 'Đang dùng cache' : email ? 'Đã đồng bộ' : 'Chưa kết nối'}</strong>
+            <strong>{isCached ? 'Đang xem dữ liệu lưu trên máy' : email ? 'Đã đồng bộ' : 'Chưa kết nối'}</strong>
           </div>
           <div>
             <span>Lần đồng bộ gần nhất</span>
@@ -85,10 +77,10 @@ export function SettingsDialog({
         <div className="settings-actions">
           <button type="button" disabled={isSyncing} onClick={() => { void onFullReindex().catch(() => undefined); }}>
             <RefreshCw className={isSyncing ? 'spin' : ''} size={15} />
-            {isSyncing ? 'Đang re-index…' : 'Full re-index Drive'}
+            {isSyncing ? 'Đang quét lại…' : 'Quét lại toàn bộ Drive'}
           </button>
           <button type="button" disabled={isSyncing} onClick={() => { void onClearCache().catch(() => undefined); }}>
-            <Trash2 size={15} /> Xóa metadata cache máy này
+            <Trash2 size={15} /> Xoá dữ liệu lưu trên máy và đăng xuất
           </button>
         </div>
       </div>
@@ -97,13 +89,13 @@ export function SettingsDialog({
         <div className="settings-section__head">
           <HardDrive size={16} />
           <div>
-            <strong>Ngưỡng đề xuất dọn</strong>
-            <span>Chỉ ảnh hưởng việc Clean đưa file vào danh sách review.</span>
+            <strong>Gợi ý ở tab Tổng quan</strong>
+            <span>Chỉ đổi danh sách gợi ý, không tự xoá gì.</span>
           </div>
         </div>
         <div className="settings-rule-grid">
           <label>
-            <span>File lớn từ</span>
+            <span>File lớn khác từ</span>
             <select
               value={rules.largeFileBytes}
               onChange={(event) => onRulesChange({ ...rules, largeFileBytes: Number(event.target.value) })}
@@ -113,20 +105,9 @@ export function SettingsDialog({
               ))}
             </select>
           </label>
-          <label>
-            <span>File cũ từ</span>
-            <select
-              value={rules.oldFileDays}
-              onChange={(event) => onRulesChange({ ...rules, oldFileDays: Number(event.target.value) })}
-            >
-              {OLD_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
         </div>
         <button type="button" className="settings-reset-link" onClick={onResetDuplicateKeepers}>
-          <RotateCcw size={14} /> Reset lựa chọn bản giữ duplicate
+          <RotateCcw size={14} /> Để app tự chọn lại bản giữ trong các nhóm bản trùng
         </button>
       </div>
 
@@ -134,16 +115,16 @@ export function SettingsDialog({
         <div className="settings-section__head">
           <ShieldCheck size={16} />
           <div>
-            <strong>Safety rules bắt buộc</strong>
-            <span>Không thể tắt trong Clean v1.</span>
+            <strong>Quy tắc an toàn luôn bật</strong>
+            <span>Không tắt được.</span>
           </div>
         </div>
         <div className="settings-safety-list">
-          <span><ShieldCheck size={14} /> Project đang chạy luôn được bảo vệ</span>
-          <span><ShieldCheck size={14} /> Final/Master luôn giữ mặc định</span>
-          <span><ShieldCheck size={14} /> Source/Working cần review project</span>
-          <span><ShieldCheck size={14} /> Duplicate luôn giữ ít nhất 1 bản</span>
-          <span><ShieldCheck size={14} /> Trash luôn cần xác nhận và hỗ trợ Undo</span>
+          <span><ShieldCheck size={14} /> Dự án đã khoá (đang chạy) không bị dọn file nào</span>
+          <span><ShieldCheck size={14} /> Final luôn được giữ</span>
+          <span><ShieldCheck size={14} /> RAW, video gốc, file làm việc chỉ dọn khi bạn chọn dự án</span>
+          <span><ShieldCheck size={14} /> Bản trùng luôn giữ lại ít nhất 1 bản</span>
+          <span><ShieldCheck size={14} /> Mọi thao tác chỉ chuyển vào thùng rác, cần xác nhận và có Hoàn tác</span>
         </div>
       </div>
     </dialog>
