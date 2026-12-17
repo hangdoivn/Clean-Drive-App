@@ -198,6 +198,10 @@
   white-space: nowrap;
 }
 
+.topbar-drive-pill__short {
+  display: none;
+}
+
 .topbar-dot {
   width: 8px;
   height: 8px;
@@ -1664,9 +1668,9 @@ button.pillar-metric:hover {
 /* ==================== Empty, Booting & PIN States ==================== */
 
 .pillar-center-card {
-  max-width: 480px;
-  margin: 64px auto;
-  padding: 32px 28px;
+  width: min(480px, calc(100% - 32px));
+  margin: 56px auto;
+  padding: 28px 24px;
   background: var(--ps-surface);
   border: 1px solid var(--ps-line);
   border-radius: 18px;
@@ -2074,12 +2078,19 @@ button.pillar-metric:hover {
     gap: 8px;
   }
 
+  .pillar-topbar__left {
+    gap: 6px;
+  }
+
   .pillar-back-link span {
     display: none;
   }
 
   .pillar-back-link {
-    padding: 0 8px;
+    width: 34px;
+    min-height: 34px;
+    padding: 0;
+    justify-content: center;
   }
 
   .pillar-topbar__sep {
@@ -2087,13 +2098,17 @@ button.pillar-metric:hover {
   }
 
   .pillar-brand {
-    font-size: 0.9rem;
+    font-size: 0.88rem;
     gap: 7px;
   }
 
   .pillar-brand__mark {
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
+  }
+
+  .pillar-topbar__right {
+    gap: 6px;
   }
 
   .topbar-ai-warn span {
@@ -2101,22 +2116,41 @@ button.pillar-metric:hover {
   }
 
   .topbar-ai-warn {
-    padding: 0 9px;
+    width: 34px;
+    min-height: 34px;
+    padding: 0;
+    justify-content: center;
   }
 
   .topbar-drive-pill {
-    max-width: 108px;
+    max-width: none;
+    min-height: 34px;
     padding: 0 9px;
+    gap: 6px;
   }
 
   .topbar-drive-pill__label {
-    max-width: 72px;
+    display: none;
   }
 
-  .pillar-topbar__right .btn-outline {
-    padding: 0 10px;
-    min-height: 36px;
-    font-size: 0.8rem;
+  .topbar-drive-pill__short {
+    display: inline;
+  }
+
+  .topbar-sys-btn span {
+    display: none;
+  }
+
+  .topbar-sys-btn {
+    width: 36px;
+    min-height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .dr-select {
+    max-width: 100%;
+    width: 100%;
   }
 
   .project-header {

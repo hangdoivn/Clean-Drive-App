@@ -932,16 +932,19 @@ export default function PillarSorterApp() {
               type="button"
               className="topbar-drive-pill"
               onClick={() => setShowDriveModal(true)}
+              aria-label={driveStatus?.connected ? `Tài khoản Google Drive: ${driveStatus.email}` : 'Kết nối tài khoản Google Drive'}
               title={driveStatus?.connected ? `Google Drive: ${driveStatus.email}` : 'Kết nối tài khoản Google Drive'}
             >
               <span className={`topbar-dot ${driveStatus?.connected ? 'is-live' : ''}`} aria-hidden="true" />
               <span className="topbar-drive-pill__label">{driveDisplayLabel}</span>
+              <span className="topbar-drive-pill__short" aria-hidden="true">Drive</span>
             </button>
 
             <button
               type="button"
-              className="btn-outline btn-sm"
+              className="btn-outline btn-sm topbar-sys-btn"
               onClick={() => setShowSystemModal(true)}
+              aria-label="Cài đặt AI và Hệ thống"
             >
               <Settings2 size={15} aria-hidden="true" />
               <span>Hệ thống</span>
