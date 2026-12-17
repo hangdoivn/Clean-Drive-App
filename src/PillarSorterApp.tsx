@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Cloud,
   Copy,
@@ -10,918 +14,1460 @@ import {
   ExternalLink,
   Folder,
   FolderKanban,
-  FolderPlus,
-  FolderSearch,
+  FolderOpen,
   Image as ImageIcon,
   Layers,
+  Loader2,
+  Lock,
+  LogOut,
   Play,
+  Plus,
   RefreshCw,
-  Server,
-  Settings,
+  Search,
+  Settings2,
   Sparkles,
   Square,
   Trash2,
   X,
 } from 'lucide-react';
-import { requestAccessToken, WRITE_SCOPE } from './lib/google-auth';
 import {
-  DriveBrowseResult,
-  DriveStatus,
-  FeedbackRule,
   getSavedApiBase,
   getSavedPin,
   isJobActive,
   jobStatusLabel,
-  MediaItem,
   parsePillarSlugFromPath,
   PillarApiClient,
+  saveApiBase,
+  savePin,
+  slugifyProjectName,
+} from './lib/pillar-api';
+import type {
+  DriveBrowseResult,
+  DriveProjectInspect,
+  DriveStatus,
+  FeedbackRule,
+  MediaItem,
   PillarDef,
   PillarJob,
   PillarPreset,
   PillarProject,
-  saveApiBase,
-  savePin,
   ServiceHealth,
   ShootScan,
-  slugifyProjectName,
 } from './lib/pillar-api';
+import { requestAccessToken, WRITE_SCOPE } from './lib/google-auth';
 import './pillar-sorter.css';
 
-type WorkspaceTab = 'shoots' | 'review' | 'ledger' | 'settings';
+type TabKey = 'shoots' | 'review' | 'ledger' | 'settings';
 
-/** Progressive enhancement light-dismiss for Safari where dialog[closedby="any"] is unsupported. */
-function useLightDismissDialog(
-  ref: React.RefObject<HTMLDialogElement | null>,
-  open: boolean,
-  onClose: () => void,
-) {
-  useEffect(() => {
-    const dlg = ref.current;
-    if (!dlg) return;
-    if (open && !dlg.open) {
-      dlg.showModal();
-    } else if (!open && dlg.open) {
-      dlg.close();
-    }
-  }, [open, ref]);
+type ConfirmState = {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  tone?: 'primary' | 'danger';
+  onConfirm: () => void | Promise<void>;
+};
 
-  useEffect(() => {
-    const dlg = ref.current;
-    if (!dlg) return;
-    const handleClose = () => {
-      dlg.returnValue = '';
-      onClose();
-    };
-    dlg.addEventListener('close', handleClose);
-
-    // Fallback click-outside when native closedBy is missing
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      let pressedOutside = false;
-      const isOutside = (e: PointerEvent) => {
-        const r = dlg.getBoundingClientRect();
-        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-      };
-      const onDown = (e: PointerEvent) => {
-        pressedOutside = isOutside(e);
-      };
-      const onUp = (e: PointerEvent) => {
-        if (pressedOutside && isOutside(e)) dlg.close();
-      };
-      dlg.addEventListener('pointerdown', onDown);
-      dlg.addEventListener('pointerup', onUp);
-      return () => {
-        dlg.removeEventListener('close', handleClose);
-        dlg.removeEventListener('pointerdown', onDown);
-        dlg.removeEventListener('pointerup', onUp);
-      };
-    }
-
-    return () => {
-      dlg.removeEventListener('close', handleClose);
-    };
-  }, [onClose, ref]);
-}
+const REVIEW_PAGE_SIZE = 60;
+const LEDGER_PAGE_SIZE = 100;
 
 function formatBytes(bytes: number): string {
-  if (!bytes) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let v = bytes;
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
   let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
     i += 1;
   }
-  return `${v.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+  return `${val.toFixed(i >= 2 ? 1 : 0)} ${units[i]}`;
+}
+
+function getDisplayTotal(project: PillarProject): number {
+  const st = project.stats;
+  if (!st) return 0;
+  return st.display_total ?? Math.max(st.total_committed, st.drive_total ?? 0);
+}
+
+function getDisplayByPillar(project: PillarProject, pillarKey: string): number {
+  const st = project.stats;
+  if (!st) return 0;
+  if (st.display_by_pillar && typeof st.display_by_pillar[pillarKey] === 'number') {
+    return st.display_by_pillar[pillarKey];
+  }
+  return Math.max(st.by_pillar?.[pillarKey] ?? 0, st.drive_by_pillar?.[pillarKey] ?? 0);
+}
+
+function ModalDialog({
+  open,
+  onClose,
+  className,
+  labelledBy,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  className: string;
+  labelledBy?: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement | null>(null);
+  const pointerDownOutsideRef = useRef(false);
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  return (
+    <dialog
+      ref={ref}
+      className={className}
+      aria-labelledby={labelledBy}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      onClose={onClose}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onPointerDown={(e) => {
+        pointerDownOutsideRef.current = e.target === ref.current;
+      }}
+      onClick={(e) => {
+        if (pointerDownOutsideRef.current && e.target === ref.current) {
+          onClose();
+        }
+        pointerDownOutsideRef.current = false;
+      }}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+function PhotoThumb({
+  src,
+  alt,
+  onClick,
+}: {
+  src: string;
+  alt: string;
+  onClick: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  return (
+    <button
+      type="button"
+      className="review-card__thumb-btn"
+      onClick={onClick}
+      aria-label={`Phóng to ảnh ${alt}`}
+    >
+      {failed ? (
+        <div className="review-card__fallback">
+          <ImageIcon size={24} />
+          <span>Không tải được ảnh xem trước</span>
+        </div>
+      ) : (
+        <img
+          src={src}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed(true)}
+        />
+      )}
+    </button>
+  );
 }
 
 export default function PillarSorterApp() {
   const [apiBase, setApiBase] = useState<string>(() => getSavedApiBase());
   const [pin, setPin] = useState<string>(() => getSavedPin());
-  const [browserDriveToken, setBrowserDriveToken] = useState<string>('');
-  const [pinLocked, setPinLocked] = useState<boolean>(false);
   const [pinInput, setPinInput] = useState<string>('');
+  const [pinLocked, setPinLocked] = useState<boolean>(false);
   const [pinError, setPinError] = useState<string>('');
+  const [booting, setBooting] = useState<boolean>(true);
+  const [browserDriveToken, setBrowserDriveToken] = useState<string>('');
+
   const api = useMemo(
     () => new PillarApiClient(apiBase, pin, undefined, browserDriveToken),
     [apiBase, pin, browserDriveToken],
   );
 
   const [health, setHealth] = useState<ServiceHealth | null>(null);
+  const [offlineError, setOfflineError] = useState<string>('');
   const [driveStatus, setDriveStatus] = useState<DriveStatus | null>(null);
-  const [connError, setConnError] = useState<string>('');
   const [presets, setPresets] = useState<PillarPreset[]>([]);
   const [projects, setProjects] = useState<PillarProject[]>([]);
-  const [selectedSlug, setSelectedSlug] = useState<string>(() => parsePillarSlugFromPath(window.location.pathname));
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('shoots');
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<TabKey>('shoots');
+  const [loadingProject, setLoadingProject] = useState<boolean>(false);
 
+  // Selected project state
   const [shoots, setShoots] = useState<ShootScan[]>([]);
   const [jobs, setJobs] = useState<PillarJob[]>([]);
-  const [items, setItems] = useState<MediaItem[]>([]);
-  const [feedbackRules, setFeedbackRules] = useState<FeedbackRule[]>([]);
+  const [rules, setRules] = useState<FeedbackRule[]>([]);
 
+  // Darkroom review tab state (server-side filtered & paginated)
+  const [reviewItems, setReviewItems] = useState<MediaItem[]>([]);
+  const [reviewTotal, setReviewTotal] = useState<number>(0);
+  const [reviewPage, setReviewPage] = useState<number>(0);
+  const [reviewLoading, setReviewLoading] = useState<boolean>(false);
+  const [reviewMode, setReviewMode] = useState<'needs_review' | 'all' | string>('needs_review');
+  const [reviewShootFilter, setReviewShootFilter] = useState<string>('');
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const lastClickedIdxRef = useRef<number | null>(null);
+
+  // Ledger (Saved) tab state (server-side paginated)
+  const [ledgerItems, setLedgerItems] = useState<MediaItem[]>([]);
+  const [ledgerTotal, setLedgerTotal] = useState<number>(0);
+  const [ledgerPage, setLedgerPage] = useState<number>(0);
+  const [ledgerLoading, setLedgerLoading] = useState<boolean>(false);
+  const [ledgerQuery, setLedgerQuery] = useState<string>('');
+  const [ledgerPillarFilter, setLedgerPillarFilter] = useState<string>('');
+
+  // UI feedback & modals
   const [busyMsg, setBusyMsg] = useState<string>('');
-  const [banner, setBanner] = useState<{ kind: 'info' | 'error' | 'ok'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
+  const [showAddProject, setShowAddProject] = useState(false);
+  const [showDriveModal, setShowDriveModal] = useState(false);
+  const [showSystemModal, setShowSystemModal] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
-  // Filters
-  const [reviewFilter, setReviewFilter] = useState<string>('borderline');
-  const [ledgerSearch, setLedgerSearch] = useState<string>('');
-  const [ledgerPillarFilter, setLedgerPillarFilter] = useState<string>('all');
+  // Lightbox state: either reviewing a photo from reviewItems OR viewing a contact sheet
+  const [lightboxItemIndex, setLightboxItemIndex] = useState<number | null>(null);
+  const [lightboxSheet, setLightboxSheet] = useState<{ title: string; subtitle: string; url: string } | null>(null);
 
-  // Modals
-  const [addOpen, setAddOpen] = useState(false);
-  const [driveOpen, setDriveOpen] = useState(false);
-  const [serverOpen, setServerOpen] = useState(false);
-  const [lightbox, setLightbox] = useState<{ title: string; subtitle: string; src: string } | null>(null);
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === selectedId) || null,
+    [projects, selectedId],
+  );
 
-  const selectedProject = useMemo(() => {
-    if (!projects.length) return null;
-    if (selectedSlug) {
-      const bySlug = projects.find(
-        (p) => p.slug?.toLowerCase() === selectedSlug.toLowerCase() || p.id === selectedSlug,
-      );
-      if (bySlug) return bySlug;
-    }
-    return projects[0];
-  }, [projects, selectedSlug]);
+  // Update browser tab title cleanly
+  useEffect(() => {
+    document.title = activeProject
+      ? `${activeProject.name} · Phân loại ảnh — Hang Đôi Apps`
+      : 'Phân loại ảnh (Pillar) — Hang Đôi Apps';
+  }, [activeProject]);
 
-  const selectProjectBySlug = useCallback((proj: PillarProject, pushHistory = true) => {
-    const slug = proj.slug || proj.id;
-    setSelectedSlug(slug);
-    const nextPath = `/pillar-sorter/${encodeURIComponent(slug)}`;
-    if (pushHistory && window.location.pathname !== nextPath) {
-      window.history.pushState({ slug }, '', nextPath);
+  // Keep browser URL synced with /pillar-sorter/:slug
+  const syncUrlToProject = useCallback((project: PillarProject | null) => {
+    if (typeof window === 'undefined') return;
+    const target = project?.slug ? `/pillar-sorter/${encodeURIComponent(project.slug)}` : '/pillar-sorter';
+    if (window.location.pathname !== target) {
+      window.history.replaceState({}, '', target);
     }
   }, []);
 
-  useEffect(() => {
-    const onPop = () => {
-      setSelectedSlug(parsePillarSlugFromPath(window.location.pathname));
-    };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  const selectProject = useCallback(
+    (project: PillarProject | null) => {
+      setSelectedId(project?.id || '');
+      setReviewShootFilter('');
+      setReviewMode('needs_review');
+      setReviewPage(0);
+      setLedgerPage(0);
+      setSelectedItemIds([]);
+      syncUrlToProject(project);
+    },
+    [syncUrlToProject],
+  );
 
-  const activeJobs = useMemo(() => jobs.filter((j) => isJobActive(j.status)), [jobs]);
-  const reviewJobs = useMemo(() => jobs.filter((j) => j.status === 'review'), [jobs]);
+  const loadDriveInfo = useCallback(async () => {
+    try {
+      const ds = await api.driveStatus();
+      setDriveStatus(ds);
+    } catch {
+      // Non-fatal
+    }
+  }, [api]);
 
-  useEffect(() => {
-    document.title = selectedProject
-      ? `${selectedProject.name} · Pillar Sorter — Hang Đôi Apps`
-      : 'Pillar Sorter — Hang Đôi Apps';
-  }, [selectedProject]);
+  // Fetch paginated review items for active project
+  const loadReviewItems = useCallback(
+    async (
+      projectId: string,
+      opts?: { mode?: string; shoot?: string; page?: number },
+    ) => {
+      const mode = opts?.mode ?? reviewMode;
+      const shoot = opts?.shoot ?? reviewShootFilter;
+      const page = opts?.page ?? reviewPage;
+      setReviewLoading(true);
+      try {
+        const res = await api.listItems({
+          project_id: projectId,
+          status: 'review',
+          only_review: mode === 'needs_review',
+          pillar_key: mode !== 'needs_review' && mode !== 'all' ? mode : undefined,
+          shoot_name: shoot || undefined,
+          limit: REVIEW_PAGE_SIZE,
+          offset: page * REVIEW_PAGE_SIZE,
+        });
+        setReviewItems(res.items);
+        setReviewTotal(res.total ?? res.items.length);
+      } catch (err) {
+        setBanner({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Không tải được danh sách ảnh cần kiểm tra.',
+        });
+      } finally {
+        setReviewLoading(false);
+      }
+    },
+    [api, reviewMode, reviewShootFilter, reviewPage],
+  );
 
-  const loadBootstrap = useCallback(async () => {
-    setConnError('');
-    setPinError('');
+  // Fetch paginated committed (ledger) items
+  const loadLedgerItems = useCallback(
+    async (
+      projectId: string,
+      opts?: { query?: string; pillar?: string; page?: number },
+    ) => {
+      const q = opts?.query ?? ledgerQuery;
+      const pillar = opts?.pillar ?? ledgerPillarFilter;
+      const page = opts?.page ?? ledgerPage;
+      setLedgerLoading(true);
+      try {
+        const res = await api.listItems({
+          project_id: projectId,
+          status: 'committed',
+          pillar_key: pillar || undefined,
+          search: q.trim() || undefined,
+          limit: LEDGER_PAGE_SIZE,
+          offset: page * LEDGER_PAGE_SIZE,
+        });
+        setLedgerItems(res.items);
+        setLedgerTotal(res.total ?? res.items.length);
+      } catch (err) {
+        setBanner({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Không tải được danh sách ảnh đã lưu.',
+        });
+      } finally {
+        setLedgerLoading(false);
+      }
+    },
+    [api, ledgerQuery, ledgerPillarFilter, ledgerPage],
+  );
+
+  // Boot: check health, verify PIN, load Drive + presets + projects
+  const loadCore = useCallback(async () => {
+    setBooting(true);
     try {
       const h = await api.health();
       setHealth(h);
+      setOfflineError('');
       if (h.pin_required) {
         try {
           await api.verifyPin();
           setPinLocked(false);
+          setPinError('');
         } catch {
           setPinLocked(true);
+          setBooting(false);
           return;
         }
       } else {
         setPinLocked(false);
       }
-      const [pr, pj, drv] = await Promise.all([
-        api.presets(),
-        api.listProjects(),
-        api.driveStatus().catch(() => null),
-      ]);
+      const [pr, pj] = await Promise.all([api.presets(), api.listProjects()]);
       setPresets(pr.presets);
       setProjects(pj.projects);
-      setDriveStatus(drv);
-      if (pj.projects.length > 0) {
-        const urlSlug = parsePillarSlugFromPath(window.location.pathname);
-        const matched = urlSlug
-          ? pj.projects.find((p) => p.slug?.toLowerCase() === urlSlug.toLowerCase() || p.id === urlSlug)
-          : null;
-        const chosen = matched || pj.projects[0];
-        setSelectedSlug(chosen.slug || chosen.id);
-        if (!urlSlug && chosen.slug) {
-          window.history.replaceState({ slug: chosen.slug }, '', `/pillar-sorter/${encodeURIComponent(chosen.slug)}`);
+      void loadDriveInfo();
+      const urlSlug = parsePillarSlugFromPath(window.location.pathname);
+      setSelectedId((prev) => {
+        if (urlSlug) {
+          const bySlug = pj.projects.find((p) => p.slug.toLowerCase() === urlSlug.toLowerCase());
+          if (bySlug) return bySlug.id;
         }
-      }
+        if (prev && pj.projects.some((p) => p.id === prev)) return prev;
+        const first = pj.projects[0] || null;
+        if (first && !urlSlug) syncUrlToProject(first);
+        return first?.id || '';
+      });
     } catch (err) {
       setHealth(null);
-      setConnError(err instanceof Error ? err.message : 'Không kết nối được máy chủ Cloud Pillar Sorter.');
+      setOfflineError(err instanceof Error ? err.message : 'Không kết nối được tới máy chủ.');
+    } finally {
+      setBooting(false);
     }
-  }, [api]);
-
-  async function handleUnlockPin(e: React.FormEvent) {
-    e.preventDefault();
-    const candidate = pinInput.trim();
-    if (!candidate) {
-      setPinError('Vui lòng nhập mã PIN studio.');
-      return;
-    }
-    setPinError('');
-    try {
-      const testApi = new PillarApiClient(apiBase, candidate);
-      await testApi.verifyPin();
-      savePin(candidate);
-      setPin(candidate);
-      setPinInput('');
-      setPinLocked(false);
-    } catch {
-      setPinError('Mã PIN chưa đúng. Hãy dùng mã PIN nội bộ của Hang Đôi Studio (chung với Tether Cloud).');
-    }
-  }
+  }, [api, loadDriveInfo, syncUrlToProject]);
 
   useEffect(() => {
-    void loadBootstrap();
-  }, [loadBootstrap]);
+    void loadCore();
+  }, [loadCore]);
 
+  useEffect(() => {
+    if (!pinLocked && health?.ok) {
+      void loadDriveInfo();
+    }
+  }, [browserDriveToken, pinLocked, health?.ok, loadDriveInfo]);
+
+  const handleUnlockPin = async (e: FormEvent) => {
+    e.preventDefault();
+    const candidate = pinInput.trim();
+    if (!candidate) return;
+    setPinError('');
+    try {
+      const testClient = new PillarApiClient(apiBase, candidate, undefined, browserDriveToken);
+      await testClient.verifyPin();
+      savePin(candidate);
+      setPin(candidate);
+      setPinLocked(false);
+      setPinInput('');
+    } catch {
+      setPinError('Mật mã chưa đúng. Vui lòng kiểm tra lại hoặc hỏi Producer/quản lý mã mới nhất.');
+    }
+  };
+
+  const handleLockPin = () => {
+    savePin('');
+    setPin('');
+    setPinLocked(true);
+    setShowSystemModal(false);
+  };
+
+  // Load selected project shoots, jobs, rules & refresh project stats
   const loadProjectData = useCallback(
-    async (projectId: string, withShootScan = true) => {
+    async (projectId: string, includeShoots = true, showSkeleton = false) => {
       if (!projectId) return;
+      if (showSkeleton) {
+        setLoadingProject(true);
+        setShoots([]);
+      }
       try {
-        const [jobsRes, itemsRes, rulesRes] = await Promise.all([
+        const [jb, rl, pj] = await Promise.all([
           api.listJobs(projectId),
-          api.listItems({ project_id: projectId, limit: 1500 }),
           api.listFeedbackRules(projectId),
+          api.listProjects(),
         ]);
-        setJobs(jobsRes.jobs);
-        setItems(itemsRes.items);
-        setFeedbackRules(rulesRes.rules);
-        if (withShootScan) {
-          const shRes = await api.scanShoots(projectId);
-          setShoots(shRes.shoots);
+        setJobs(jb.jobs);
+        setRules(rl.rules);
+        setProjects(pj.projects);
+        if (includeShoots) {
+          const sh = await api.scanShoots(projectId);
+          setShoots(sh.shoots);
+          // Re-fetch project list once after shoot scan so refreshed Drive counts show immediately
+          const pjAfter = await api.listProjects();
+          setProjects(pjAfter.projects);
         }
       } catch (err) {
-        setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Không tải được dữ liệu dự án.' });
+        setBanner({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Không tải được dữ liệu dự án.',
+        });
+      } finally {
+        if (showSkeleton) setLoadingProject(false);
       }
     },
     [api],
   );
 
+  // Trigger project load when switching project
   useEffect(() => {
-    if (selectedProject) {
-      void loadProjectData(selectedProject.id, true);
-    } else {
-      setShoots([]);
-      setJobs([]);
-      setItems([]);
-      setFeedbackRules([]);
-    }
-  }, [selectedProject?.id, loadProjectData]);
+    if (!selectedId || pinLocked) return;
+    void loadProjectData(selectedId, true, true);
+  }, [selectedId, pinLocked, loadProjectData]);
+
+  // Load paginated Review items when on Review tab or filter/page changes
+  useEffect(() => {
+    if (!selectedId || pinLocked || activeTab !== 'review') return;
+    void loadReviewItems(selectedId);
+  }, [selectedId, pinLocked, activeTab, reviewMode, reviewShootFilter, reviewPage, loadReviewItems]);
+
+  // Load paginated Ledger items when on Ledger tab or filter/page changes
+  useEffect(() => {
+    if (!selectedId || pinLocked || activeTab !== 'ledger') return;
+    const t = window.setTimeout(() => {
+      void loadLedgerItems(selectedId);
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [selectedId, pinLocked, activeTab, ledgerQuery, ledgerPillarFilter, ledgerPage, loadLedgerItems]);
 
   // Auto-poll while any job is running
+  const activeJobs = useMemo(() => jobs.filter((j) => isJobActive(j.status)), [jobs]);
+  const reviewJobs = useMemo(() => jobs.filter((j) => j.status === 'review'), [jobs]);
+  const hasActiveJob = activeJobs.length > 0;
+
   useEffect(() => {
-    if (!selectedProject || activeJobs.length === 0) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const [jobsRes, pjRes] = await Promise.all([api.listJobs(selectedProject.id), api.listProjects()]);
-        setJobs(jobsRes.jobs);
-        setProjects(pjRes.projects);
-        const stillActive = jobsRes.jobs.some((j) => isJobActive(j.status));
-        if (!stillActive) {
-          await loadProjectData(selectedProject.id, true);
-        }
-      } catch {
-        // ignore transient polling error
-      }
+    if (!hasActiveJob || !selectedId) return;
+    const timer = window.setInterval(() => {
+      void loadProjectData(selectedId, false, false);
+      if (activeTab === 'review') void loadReviewItems(selectedId);
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [activeJobs.length, api, loadProjectData, selectedProject]);
+  }, [hasActiveJob, selectedId, activeTab, loadProjectData, loadReviewItems]);
 
-  async function handleDiscoverProjects() {
-    setBusyMsg('Đang tự động quét các dự án từ Google Drive Projects/...');
+  // Derived counts for active project
+  const pendingReviewTotal = activeProject?.stats?.pending_review ?? 0;
+  const needsReviewTotal = activeProject?.stats?.needs_review_count ?? pendingReviewTotal;
+  const committedTotal = activeProject?.stats?.total_committed ?? 0;
+  const reviewShootNames = useMemo(
+    () => Array.from(new Set(reviewJobs.map((j) => j.shoot_name))),
+    [reviewJobs],
+  );
+  const newUnqueuedShoots = useMemo(
+    () => shoots.filter((s) => s.new_total > 0 && !isJobActive(s.latest_job?.status) && s.latest_job?.status !== 'review'),
+    [shoots],
+  );
+  const totalNewImages = useMemo(
+    () => newUnqueuedShoots.reduce((acc, s) => acc + s.new_total, 0),
+    [newUnqueuedShoots],
+  );
+
+  // Contact sheets for the currently filtered shoot (or latest review/done job)
+  const visibleSheets = useMemo(() => {
+    const targetJob = reviewShootFilter
+      ? jobs.find((j) => j.shoot_name === reviewShootFilter && j.sheets.length > 0)
+      : reviewJobs.find((j) => j.sheets.length > 0) || jobs.find((j) => j.sheets.length > 0);
+    if (!targetJob) return [];
+    return targetJob.sheets.map((name, idx) => ({
+      jobId: targetJob.id,
+      shootName: targetJob.shoot_name,
+      name,
+      label: `Tờ ${idx + 1} (${targetJob.shoot_name})`,
+    }));
+  }, [jobs, reviewJobs, reviewShootFilter]);
+
+  // ==================== Actions ====================
+
+  const handleDiscover = async () => {
+    setBusyMsg('Đang tìm dự án mới trên Google Drive…');
     setBanner(null);
     try {
       const res = await api.discoverProjects();
       setProjects(res.projects);
-      if (res.projects.length > 0 && !selectedProject) {
-        selectProjectBySlug(res.projects[0]);
-      }
-      setBanner({ kind: 'ok', text: `Đã đồng bộ ${res.projects.length} dự án từ Google Drive.` });
+      if (!selectedId && res.projects[0]) selectProject(res.projects[0]);
+      setBanner({
+        tone: 'info',
+        text: `Đã đồng bộ ${res.projects.length} dự án từ Google Drive.`,
+      });
     } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Quét dự án thất bại.' });
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không tìm thấy dự án trên Google Drive.',
+      });
     } finally {
       setBusyMsg('');
     }
-  }
+  };
 
-  async function handleRunAllCloud() {
-    if (!selectedProject) return;
-    setBusyMsg(`Đang kích hoạt chạy Cloud toàn bộ đợt mới của ${selectedProject.name}...`);
+  const executeRunShoot = async (shoot: ShootScan) => {
+    if (!activeProject) return;
+    setBusyMsg(`Đang bắt đầu phân loại đợt ${shoot.shoot_name}…`);
     setBanner(null);
     try {
-      const { triggered_jobs } = await api.runAllShoots(selectedProject.slug || selectedProject.id);
-      await loadProjectData(selectedProject.id, true);
+      await api.runShoot(activeProject.id, shoot.shoot_name, shoot.shoot_ref);
+      await loadProjectData(activeProject.id, false, false);
       setBanner({
-        kind: 'ok',
-        text:
-          triggered_jobs.length > 0
-            ? `Đã kích hoạt chạy Cloud cho ${triggered_jobs.length} đợt chụp mới của ${selectedProject.name}.`
-            : `Tất cả đợt chụp trong ${selectedProject.name} đều đã xử lý xong.`,
+        tone: 'info',
+        text: `Đang phân loại đợt "${shoot.shoot_name}". Bạn có thể tiếp tục thao tác khác trong lúc hệ thống chạy.`,
       });
     } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Không chạy được Cloud job.' });
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không thể bắt đầu phân loại đợt chụp này.',
+      });
     } finally {
       setBusyMsg('');
     }
-  }
+  };
 
-  async function handleConnectBrowserGoogleDrive() {
+  const handleRunShoot = (shoot: ShootScan) => {
+    if (!health?.gemini_configured) {
+      setConfirmState({
+        title: 'AI phân loại ảnh chưa được bật',
+        description: `Hệ thống chưa có mã khóa AI nên sẽ chỉ tạo ảnh xem trước để bạn phân loại thủ công cho đợt "${shoot.shoot_name}". Bạn có muốn tiếp tục không?`,
+        confirmLabel: 'Vẫn chạy để phân loại tay',
+        tone: 'primary',
+        onConfirm: () => executeRunShoot(shoot),
+      });
+      return;
+    }
+    void executeRunShoot(shoot);
+  };
+
+  const executeRunAllShoots = async () => {
+    if (!activeProject) return;
+    setBusyMsg(`Đang khởi chạy phân loại các đợt mới của ${activeProject.name}…`);
     setBanner(null);
     try {
-      const token = await requestAccessToken(WRITE_SCOPE);
-      setBrowserDriveToken(token);
-      const nextApi = new PillarApiClient(apiBase, pin, undefined, token);
-      const st = await nextApi.driveStatus();
-      setDriveStatus(st);
+      const res = await api.runAllShoots(activeProject.id);
+      await loadProjectData(activeProject.id, false, false);
       setBanner({
-        kind: 'ok',
-        text: `Đã kết nối Google Drive trực tiếp (${st.email || st.display_name}) — bạn có thể duyệt & chọn dự án ngay.`,
+        tone: 'info',
+        text: res.triggered_jobs.length
+          ? `Đã bắt đầu phân loại ${res.triggered_jobs.length} đợt chụp mới.`
+          : 'Tất cả đợt chụp đều đã được xếp hoặc đang chờ kiểm tra.',
       });
     } catch (err) {
       setBanner({
-        kind: 'error',
-        text: err instanceof Error ? err.message : 'Không kết nối được Google Drive.',
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không thể bắt đầu phân loại đợt mới.',
       });
+    } finally {
+      setBusyMsg('');
     }
-  }
+  };
 
-  async function handleCopySlugLink(slug: string) {
-    const fullUrl = `${window.location.origin}/pillar-sorter/${encodeURIComponent(slug)}`;
+  const handleRunAllShoots = () => {
+    if (!health?.gemini_configured) {
+      setConfirmState({
+        title: 'AI phân loại ảnh chưa được bật',
+        description: `Chưa có mã khóa AI cho hệ thống. Nếu tiếp tục chạy ${newUnqueuedShoots.length} đợt mới (${totalNewImages} ảnh), toàn bộ ảnh sẽ vào mục Kiểm tra để phân loại tay.`,
+        confirmLabel: 'Vẫn chạy để phân loại tay',
+        tone: 'primary',
+        onConfirm: executeRunAllShoots,
+      });
+      return;
+    }
+    void executeRunAllShoots();
+  };
+
+  const handleRefreshProject = async () => {
+    if (!activeProject) return;
+    setBusyMsg('Đang cập nhật dữ liệu mới nhất từ Google Drive…');
+    setBanner(null);
     try {
-      await navigator.clipboard.writeText(fullUrl);
-      setBanner({ kind: 'ok', text: `Đã copy đường dẫn dự án: ${fullUrl}` });
+      await loadProjectData(activeProject.id, true, false);
+      if (activeTab === 'review') await loadReviewItems(activeProject.id);
+      if (activeTab === 'ledger') await loadLedgerItems(activeProject.id);
+      setBanner({ tone: 'info', text: 'Đã cập nhật dữ liệu mới nhất từ Google Drive.' });
+    } finally {
+      setBusyMsg('');
+    }
+  };
+
+  const handleCopyProjectLink = async () => {
+    if (!activeProject) return;
+    const url = `${window.location.origin}/pillar-sorter/${activeProject.slug}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setBanner({ tone: 'info', text: `Đã sao chép liên kết dự án ${activeProject.name}.` });
     } catch {
-      setBanner({ kind: 'info', text: fullUrl });
+      setBanner({ tone: 'info', text: `Liên kết dự án: ${url}` });
     }
-  }
+  };
 
-  async function handleRunShoot(shoot: ShootScan) {
-    if (!selectedProject) return;
-    setBanner(null);
-    try {
-      const { job } = await api.runShoot(selectedProject.id, shoot.shoot_name, shoot.shoot_ref);
-      setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
-      setBanner({ kind: 'info', text: `Đã bắt đầu xử lý đợt ${shoot.shoot_name} (${shoot.new_total} ảnh mới).` });
-    } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Không chạy được đợt chụp.' });
-    }
-  }
+  const confirmCommitJob = (job: PillarJob) => {
+    const unreviewedHint =
+      job.borderline_count > 0
+        ? ` Đợt này vẫn còn ảnh AI chưa chắc chắn. Bạn nên kiểm tra trước để tránh xếp nhầm nhóm.`
+        : '';
+    setConfirmState({
+      title: `Lưu đợt "${job.shoot_name}" vào thư mục Pillar?`,
+      description: `Hệ thống sẽ sao chép ${job.total_files} ảnh vào đúng thư mục nhóm Pillar trên Google Drive.${unreviewedHint} Toàn bộ ảnh gốc trong Source luôn được giữ nguyên.`,
+      confirmLabel: 'Lưu vào thư mục Pillar',
+      tone: 'primary',
+      onConfirm: async () => {
+        if (!activeProject) return;
+        setBusyMsg(`Đang lưu đợt ${job.shoot_name} vào thư mục Pillar trên Drive…`);
+        setBanner(null);
+        try {
+          await api.commitJob(job.id);
+          setSelectedItemIds([]);
+          await loadProjectData(activeProject.id, true, false);
+          if (activeTab === 'review') await loadReviewItems(activeProject.id, { page: 0 });
+          if (activeTab === 'ledger') await loadLedgerItems(activeProject.id, { page: 0 });
+          setBanner({
+            tone: 'info',
+            text: `Đã lưu xong đợt "${job.shoot_name}" vào thư mục Pillar trên Google Drive.`,
+          });
+        } catch (err) {
+          setBanner({
+            tone: 'error',
+            text: err instanceof Error ? err.message : 'Lưu ảnh vào thư mục Pillar thất bại.',
+          });
+        } finally {
+          setBusyMsg('');
+        }
+      },
+    });
+  };
 
-  async function handleScanWatchedNow() {
-    setBusyMsg('Đang quét folder mới trên tất cả dự án bật theo dõi...');
-    setBanner(null);
-    try {
-      const { triggered_jobs } = await api.scanWatchedNow();
-      if (selectedProject) await loadProjectData(selectedProject.id, true);
-      setBanner({
-        kind: 'ok',
-        text:
-          triggered_jobs.length > 0
-            ? `Phát hiện và kích hoạt tự động ${triggered_jobs.length} đợt chụp mới.`
-            : 'Không có folder ảnh mới nào chưa xử lý.',
-      });
-    } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Quét tự động thất bại.' });
-    } finally {
-      setBusyMsg('');
-    }
-  }
+  const confirmCommitAllReviews = () => {
+    if (!activeProject || reviewJobs.length === 0) return;
+    setConfirmState({
+      title: `Lưu toàn bộ ${reviewJobs.length} đợt (${pendingReviewTotal} ảnh) vào Drive?`,
+      description:
+        needsReviewTotal > 0
+          ? `Hiện vẫn còn ${needsReviewTotal} ảnh chưa kiểm tra kỹ. Hệ thống sẽ sao chép toàn bộ ${pendingReviewTotal} ảnh theo nhóm Pillar đang chọn vào Google Drive (ảnh gốc được giữ nguyên).`
+          : `Hệ thống sẽ sao chép ${pendingReviewTotal} ảnh đã kiểm tra vào đúng thư mục Pillar trên Google Drive (ảnh gốc được giữ nguyên).`,
+      confirmLabel: `Lưu ${pendingReviewTotal} ảnh vào Drive`,
+      tone: 'primary',
+      onConfirm: async () => {
+        setBusyMsg(`Đang lưu ${reviewJobs.length} đợt chụp vào thư mục Pillar trên Drive…`);
+        setBanner(null);
+        try {
+          await api.commitAllReviews(activeProject.id);
+          setSelectedItemIds([]);
+          setReviewPage(0);
+          await loadProjectData(activeProject.id, true, false);
+          if (activeTab === 'review') await loadReviewItems(activeProject.id, { page: 0 });
+          setBanner({
+            tone: 'info',
+            text: `Đã lưu toàn bộ ${reviewJobs.length} đợt vào thư mục Pillar trên Google Drive.`,
+          });
+        } catch (err) {
+          setBanner({
+            tone: 'error',
+            text: err instanceof Error ? err.message : 'Không thể lưu toàn bộ đợt vào Drive.',
+          });
+        } finally {
+          setBusyMsg('');
+        }
+      },
+    });
+  };
 
-  async function handleCommitJob(jobId: string) {
-    if (!selectedProject) return;
-    setBusyMsg('Đang copy / lưu toàn bộ ảnh đã duyệt vào thư mục Pillar...');
-    setBanner(null);
-    try {
-      await api.commitJob(jobId);
-      const [pjRes] = await Promise.all([api.listProjects(), loadProjectData(selectedProject.id, true)]);
-      setProjects(pjRes.projects);
-      setBanner({ kind: 'ok', text: 'Đã lưu xong ảnh vào thư mục Pillar và cập nhật phan-loai-pillar.csv.' });
-    } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Lỗi khi lưu ảnh vào Pillar.' });
-    } finally {
-      setBusyMsg('');
-    }
-  }
+  const confirmDiscardJob = (job: PillarJob) => {
+    setConfirmState({
+      title: `Xóa bản nháp kiểm tra của đợt "${job.shoot_name}"?`,
+      description:
+        'Bản nháp phân loại tạm sẽ bị xóa khỏi hàng chờ kiểm tra để bạn chạy lại từ đầu (ví dụ sau khi bật AI Gemini). Ảnh gốc trên Google Drive hoàn toàn không bị ảnh hưởng.',
+      confirmLabel: 'Xóa bản nháp',
+      tone: 'danger',
+      onConfirm: async () => {
+        if (!activeProject) return;
+        setBusyMsg(`Đang xóa bản nháp đợt ${job.shoot_name}…`);
+        try {
+          await api.discardJob(job.id);
+          setSelectedItemIds([]);
+          if (reviewShootFilter === job.shoot_name) setReviewShootFilter('');
+          await loadProjectData(activeProject.id, true, false);
+          if (activeTab === 'review') await loadReviewItems(activeProject.id, { shoot: '', page: 0 });
+          setBanner({ tone: 'info', text: `Đã xóa bản nháp kiểm tra của đợt "${job.shoot_name}".` });
+        } catch (err) {
+          setBanner({
+            tone: 'error',
+            text: err instanceof Error ? err.message : 'Không xóa được bản nháp.',
+          });
+        } finally {
+          setBusyMsg('');
+        }
+      },
+    });
+  };
 
-  async function handleCancelJob(jobId: string) {
+  const handleCancelJob = async (jobId: string) => {
     try {
       await api.cancelJob(jobId);
-      setBanner({ kind: 'info', text: 'Đã gửi lệnh hủy job.' });
+      setBanner({ tone: 'info', text: 'Đã yêu cầu dừng xử lý đợt chụp.' });
     } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Không hủy được job.' });
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không thể dừng xử lý đợt chụp này.',
+      });
     }
-  }
+  };
 
-  async function handleOverrideItem(item: MediaItem, newKey: string) {
-    if (!selectedProject || item.pillar_key === newKey) return;
-    try {
-      const { item: updated } = await api.overrideItem(item.id, newKey);
-      setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-      if (item.status === 'committed') {
-        const pjRes = await api.listProjects();
-        setProjects(pjRes.projects);
-        setBanner({ kind: 'ok', text: `Đã di chuyển ${item.filename} sang pillar mới và cập nhật CSV.` });
+  const handleOverrideItem = useCallback(
+    async (item: MediaItem, newPillarKey: string, learnRuleText = '') => {
+      if (!activeProject) return;
+      if (item.pillar_key === newPillarKey && item.reviewed_by_human && !learnRuleText.trim()) return;
+      try {
+        const res = await api.overrideItem(item.id, newPillarKey, learnRuleText);
+        setReviewItems((prev) => prev.map((x) => (x.id === item.id ? res.item : x)));
+        setLedgerItems((prev) => prev.map((x) => (x.id === item.id ? res.item : x)));
+        if (learnRuleText.trim()) {
+          const rl = await api.listFeedbackRules(activeProject.id);
+          setRules(rl.rules);
+          setBanner({ tone: 'info', text: 'Đã đổi nhóm Pillar và ghi nhớ quy tắc mới cho AI.' });
+        }
+        // Update sidebar/tab counters cleanly in background
+        void api.listProjects().then((pj) => setProjects(pj.projects));
+      } catch (err) {
+        setBanner({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Không thể đổi nhóm Pillar cho ảnh này.',
+        });
       }
+    },
+    [api, activeProject],
+  );
+
+  const handleBatchOverride = async (newPillarKey: string) => {
+    if (!activeProject || selectedItemIds.length === 0) return;
+    const count = selectedItemIds.length;
+    const pillarName = activeProject.pillars.find((p) => p.key === newPillarKey)?.name || newPillarKey;
+    setBusyMsg(`Đang chuyển ${count} ảnh sang nhóm "${pillarName}"…`);
+    try {
+      const res = await api.batchOverrideItems(selectedItemIds, newPillarKey);
+      const updatedMap = new Map(res.items.map((x) => [x.id, x]));
+      setReviewItems((prev) => prev.map((x) => updatedMap.get(x.id) || x));
+      setSelectedItemIds([]);
+      await loadProjectData(activeProject.id, false, false);
+      if (reviewMode !== 'all') {
+        await loadReviewItems(activeProject.id);
+      }
+      setBanner({
+        tone: 'info',
+        text: `Đã chuyển ${res.count} ảnh sang nhóm "${pillarName}".`,
+      });
     } catch (err) {
-      setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Không đổi được pillar.' });
+      setBanner({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không thể đổi nhóm hàng loạt.',
+      });
+    } finally {
+      setBusyMsg('');
     }
-  }
+  };
 
-  const reviewItems = useMemo(() => {
-    const base = items.filter((it) => it.status === 'review' || it.status === 'classified' || it.status === 'committed');
-    if (reviewFilter === 'borderline') {
-      return base.filter((it) => it.needs_review || it.status === 'review');
-    }
-    if (reviewFilter === 'all') return base;
-    return base.filter((it) => it.pillar_key === reviewFilter);
-  }, [items, reviewFilter]);
-
-  const ledgerItems = useMemo(() => {
-    const q = ledgerSearch.trim().toLowerCase();
-    return items.filter((it) => {
-      if (it.status !== 'committed') return false;
-      if (ledgerPillarFilter !== 'all' && it.pillar_key !== ledgerPillarFilter) return false;
-      if (q && !it.filename.toLowerCase().includes(q) && !it.shoot_name.toLowerCase().includes(q)) return false;
-      return true;
+  // Multi-select toggle with Shift-click range support
+  const toggleSelectItem = (idx: number, itemId: string, shiftKey: boolean) => {
+    setSelectedItemIds((prev) => {
+      const set = new Set(prev);
+      if (shiftKey && lastClickedIdxRef.current !== null) {
+        const start = Math.min(lastClickedIdxRef.current, idx);
+        const end = Math.max(lastClickedIdxRef.current, idx);
+        const shouldSelect = !set.has(itemId);
+        for (let i = start; i <= end; i += 1) {
+          const idAt = reviewItems[i]?.id;
+          if (!idAt) continue;
+          if (shouldSelect) set.add(idAt);
+          else set.delete(idAt);
+        }
+      } else if (set.has(itemId)) {
+        set.delete(itemId);
+      } else {
+        set.add(itemId);
+      }
+      return Array.from(set);
     });
-  }, [items, ledgerPillarFilter, ledgerSearch]);
+    lastClickedIdxRef.current = idx;
+  };
 
-  const pillarByKey = useMemo(() => {
-    const map: Record<string, PillarDef> = {};
-    for (const p of selectedProject?.pillars || []) map[p.key] = p;
-    return map;
-  }, [selectedProject]);
+  const openShootInReview = (shootName: string) => {
+    setReviewShootFilter(shootName);
+    setReviewMode('all');
+    setReviewPage(0);
+    setSelectedItemIds([]);
+    setActiveTab('review');
+  };
+
+  const confirmDeleteProject = () => {
+    if (!activeProject) return;
+    const proj = activeProject;
+    setConfirmState({
+      title: `Gỡ dự án "${proj.name}" khỏi ứng dụng?`,
+      description:
+        'Dự án và các quy tắc AI riêng sẽ được gỡ khỏi danh sách theo dõi. Mọi ảnh và thư mục trên Google Drive vẫn được giữ nguyên hoàn toàn.',
+      confirmLabel: 'Gỡ dự án',
+      tone: 'danger',
+      onConfirm: async () => {
+        setBusyMsg(`Đang gỡ dự án ${proj.name}…`);
+        try {
+          await api.deleteProject(proj.id);
+          const next = projects.filter((p) => p.id !== proj.id);
+          setProjects(next);
+          selectProject(next[0] || null);
+          setBanner({ tone: 'info', text: `Đã gỡ dự án "${proj.name}" khỏi danh sách.` });
+        } catch (err) {
+          setBanner({
+            tone: 'error',
+            text: err instanceof Error ? err.message : 'Không thể gỡ dự án.',
+          });
+        } finally {
+          setBusyMsg('');
+        }
+      },
+    });
+  };
+
+  // ==================== Render ====================
+
+  const driveDisplayLabel = driveStatus?.connected
+    ? driveStatus.email || 'Đã kết nối Drive'
+    : 'Kết nối Drive';
+
+  const currentReviewJobForFilter = reviewShootFilter
+    ? reviewJobs.find((j) => j.shoot_name === reviewShootFilter) || null
+    : null;
+
+  const reviewTotalPages = Math.max(1, Math.ceil(reviewTotal / REVIEW_PAGE_SIZE));
+  const ledgerTotalPages = Math.max(1, Math.ceil(ledgerTotal / LEDGER_PAGE_SIZE));
 
   return (
     <div className="pillar-shell">
-      <header className="topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <a className="brand" href="/">
-            <span className="brand-mark">
-              <FolderKanban size={18} />
+      <header className="pillar-topbar">
+        <div className="pillar-topbar__left">
+          <a className="pillar-back-link" href="/" aria-label="Quay về Trang chủ Hang Đôi Apps">
+            <ArrowLeft size={16} />
+            <span>Trang chủ</span>
+          </a>
+          <span className="pillar-topbar__sep" aria-hidden="true" />
+          <div className="pillar-brand">
+            <span className="pillar-brand__mark" aria-hidden="true">
+              <FolderKanban size={16} />
             </span>
-            <span>Pillar Sorter</span>
-          </a>
-          <a className="btn-outline" href="/" style={{ minHeight: 34, padding: '0 10px', fontSize: '0.78rem' }}>
-            <ArrowLeft size={14} /> Hub
-          </a>
+            <span className="pillar-brand__name">Phân loại ảnh</span>
+          </div>
         </div>
 
-        {health?.ok && !pinLocked ? (
-          <div className="topbar__actions">
+        {!booting && !pinLocked && health?.ok ? (
+          <div className="pillar-topbar__right">
+            {!health.gemini_configured ? (
+              <button
+                type="button"
+                className="topbar-ai-warn"
+                onClick={() => setShowSystemModal(true)}
+                aria-label="AI phân loại chưa bật — bấm để kích hoạt"
+              >
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>AI chưa bật</span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               className="topbar-drive-pill"
-              onClick={() => setDriveOpen(true)}
-              title="Quản lý kết nối Google Drive"
+              onClick={() => setShowDriveModal(true)}
+              title={driveStatus?.connected ? `Google Drive: ${driveStatus.email}` : 'Kết nối tài khoản Google Drive'}
             >
-              <span className={driveStatus?.connected ? 'topbar-dot is-live' : 'topbar-dot'} aria-hidden="true" />
-              <span>{driveStatus?.email || 'Google Drive'}</span>
+              <span className={`topbar-dot ${driveStatus?.connected ? 'is-live' : ''}`} aria-hidden="true" />
+              <span className="topbar-drive-pill__label">{driveDisplayLabel}</span>
             </button>
+
             <button
               type="button"
-              className="btn-outline topbar-compact-btn"
-              onClick={() => setServerOpen(true)}
-              aria-label="Cài đặt AI và kết nối"
-              title="Cài đặt AI (Gemini Key)"
+              className="btn-outline btn-sm"
+              onClick={() => setShowSystemModal(true)}
             >
-              <Settings size={15} />
-              <span>Cài đặt</span>
-              {!health.gemini_configured ? <span className="topbar-dot is-warn" aria-hidden="true" /> : null}
+              <Settings2 size={15} aria-hidden="true" />
+              <span>Hệ thống</span>
             </button>
           </div>
         ) : null}
       </header>
 
-      {banner ? (
-        <div style={{ maxWidth: 1480, margin: '14px auto 0', padding: '0 24px' }}>
-          <div
-            className="message-banner"
-            role="status"
-            aria-live="polite"
-            style={
-              banner.kind === 'ok'
-                ? { color: '#0b7a53', borderColor: '#a7e8cc', background: '#ecfdf5', margin: 0 }
-                : banner.kind === 'info'
-                  ? { color: '#173fa8', borderColor: '#bfd2fb', background: '#eff4ff', margin: 0 }
-                  : { margin: 0 }
-            }
-          >
-            <span>{banner.text}</span>
-            <button type="button" onClick={() => setBanner(null)} aria-label="Đóng thông báo">
-              <X size={16} />
-            </button>
-          </div>
+      {busyMsg ? (
+        <div className="pillar-busy-bar" role="status" aria-live="polite">
+          <Loader2 size={15} className="spin" aria-hidden="true" />
+          <span>{busyMsg}</span>
         </div>
       ) : null}
 
-      {!health?.ok ? (
-        <main className="offline-card">
-          <p className="eyebrow">Mất kết nối máy chủ Pillar Sorter</p>
-          <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Không kết nối được tới {apiBase}</h1>
-          <p style={{ margin: 0, color: 'var(--muted)', lineHeight: 1.5 }}>
-            {connError || 'Kiểm tra kết nối mạng hoặc thử tải lại. Không cần chạy server trên máy cá nhân khi dùng máy chủ VPS.'}
+      {booting ? (
+        <main className="pillar-center-card" aria-live="polite">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <Loader2 size={22} className="spin" aria-hidden="true" />
+            <div>
+              <h1 style={{ marginBottom: 4 }}>Đang kết nối dữ liệu studio…</h1>
+              <p>Vui lòng chờ trong giây lát.</p>
+            </div>
+          </div>
+        </main>
+      ) : !health?.ok ? (
+        <main className="pillar-center-card">
+          <h1>Tạm thời không kết nối được hệ thống</h1>
+          <p>
+            Vui lòng kiểm tra kết nối mạng và thử lại. Nếu tình trạng này vẫn tiếp diễn, hãy báo bộ phận kỹ thuật
+            của Hang Đôi Studio.
           </p>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn-primary" onClick={() => void loadBootstrap()}>
-              <RefreshCw size={15} /> Thử kết nối lại
+          {offlineError ? (
+            <p className="pillar-field__hint" style={{ marginTop: 10 }}>
+              Chi tiết: {offlineError}
+            </p>
+          ) : null}
+          <div style={{ display: 'flex', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
+            <button type="button" className="btn-primary" onClick={() => void loadCore()}>
+              <RefreshCw size={15} /> Thử lại
             </button>
-            <button type="button" className="btn-outline" onClick={() => setServerOpen(true)}>
-              <Server size={15} /> Đổi URL máy chủ
+            <button type="button" className="btn-outline" onClick={() => setShowSystemModal(true)}>
+              <Settings2 size={15} /> Cài đặt máy chủ
             </button>
           </div>
         </main>
       ) : pinLocked ? (
-        <main className="offline-card">
-          <p className="eyebrow">Xác thực nội bộ · Hang Đôi Studio</p>
-          <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Nhập mã PIN để mở Pillar Sorter</h1>
-          <p style={{ margin: 0, color: 'var(--muted)', lineHeight: 1.5 }}>
-            Dùng chung mã PIN nội bộ của Hang Đôi Studio.
+        <main className="pillar-center-card">
+          <h1>Nhập mật mã nội bộ để tiếp tục</h1>
+          <p>
+            Dùng mật mã chung của Hang Đôi Studio. Nếu chưa có hoặc quên mật mã, vui lòng hỏi Producer hoặc quản lý.
           </p>
-          <form className="pillar-form" onSubmit={handleUnlockPin} noValidate>
+          <form onSubmit={handleUnlockPin} style={{ marginTop: 18 }}>
             <div className="pillar-field">
-              <label htmlFor="pin-unlock">Mã PIN studio</label>
+              <label htmlFor="pin-unlock">Mật mã nội bộ</label>
               <input
                 id="pin-unlock"
                 type="password"
-                inputMode="numeric"
                 autoComplete="current-password"
                 autoFocus
-                required
+                placeholder="Nhập mật mã studio…"
                 value={pinInput}
-                aria-invalid={Boolean(pinError)}
-                aria-describedby={pinError ? 'pin-unlock-err' : undefined}
-                onChange={(e) => {
-                  setPinInput(e.target.value);
-                  if (pinError) setPinError('');
-                }}
-                placeholder="Nhập mã PIN..."
+                onChange={(e) => setPinInput(e.target.value)}
               />
-              {pinError ? (
-                <span id="pin-unlock-err" className="pillar-field__error" role="alert">
-                  {pinError}
-                </span>
-              ) : null}
             </div>
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            {pinError ? (
+              <div className="notice-banner notice-banner--error" style={{ marginTop: 12 }} role="alert">
+                <span>{pinError}</span>
+              </div>
+            ) : null}
+            <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
               <button type="submit" className="btn-primary">
-                <Check size={15} /> Mở khóa
+                <Lock size={15} /> Tiếp tục
               </button>
             </div>
           </form>
         </main>
       ) : (
-        <main className="pillar-layout">
-          {/* Left Project Sidebar */}
+        <div className="pillar-layout">
+          {/* Sidebar */}
           <aside className="pillar-sidebar" aria-label="Danh sách dự án">
             <div className="pillar-sidebar__head">
-              <h2>Dự án ({projects.length})</h2>
-              <button
-                type="button"
-                className="btn-outline"
-                style={{ minHeight: 30, padding: '0 9px', fontSize: '0.74rem' }}
-                onClick={() => void handleScanWatchedNow()}
-                disabled={Boolean(busyMsg)}
-                title="Quét folder chụp mới trên tất cả dự án bật theo dõi"
-              >
-                <RefreshCw size={12} /> Quét mới
-              </button>
+              <h2>Dự án</h2>
+              <span className="pillar-sidebar__count">{projects.length}</span>
             </div>
 
             <div className="pillar-sidebar__actions">
               <button
                 type="button"
                 className="btn-soft"
-                onClick={() => void handleDiscoverProjects()}
-                disabled={Boolean(busyMsg)}
+                onClick={() => setShowAddProject(true)}
+                disabled={!!busyMsg}
               >
-                <FolderSearch size={15} /> Tự quét
+                <Plus size={15} /> Thêm dự án
               </button>
-              <button type="button" className="btn-primary" onClick={() => setAddOpen(true)}>
-                <FolderPlus size={15} /> Chọn Drive
+              <button
+                type="button"
+                className="btn-outline"
+                onClick={() => void handleDiscover()}
+                disabled={!!busyMsg}
+              >
+                <RefreshCw size={14} /> Tìm trên Drive
               </button>
             </div>
 
             {projects.length === 0 ? (
-              <div className="empty-state" style={{ padding: '24px 10px' }}>
-                <FolderSearch size={28} />
+              <div className="pillar-empty" style={{ padding: '24px 10px' }}>
                 <strong>Chưa có dự án nào</strong>
-                <span>Bấm &ldquo;Chọn Drive&rdquo; để duyệt Google Drive hoặc &ldquo;Tự quét&rdquo;.</span>
+                <p>Bấm “Thêm dự án” để chọn thư mục từ Google Drive, hoặc “Tìm trên Drive” để tự động nhận diện.</p>
               </div>
             ) : (
-              <ul className="pillar-project-list">
+              <div className="project-list">
                 {projects.map((p) => {
-                  const active = selectedProject?.id === p.id;
+                  const selected = p.id === selectedId;
                   const pending = p.stats?.pending_review || 0;
-                  const total = p.stats?.total_committed || 0;
+                  const totalSaved = getDisplayTotal(p);
                   return (
-                    <li key={p.id}>
-                      <button
-                        type="button"
-                        className={active ? 'pillar-project-btn is-active' : 'pillar-project-btn'}
-                        onClick={() => selectProjectBySlug(p)}
-                      >
-                        <div className="pillar-project-btn__top">
-                          <strong>{p.name}</strong>
-                          {pending > 0 ? (
-                            <span className="pillar-badge pillar-badge--amber">{pending} chờ duyệt</span>
-                          ) : (
-                            <span className="pillar-badge pillar-badge--slate">{p.pillars.length} pillar</span>
-                          )}
-                        </div>
-                        <small>
-                          /{p.slug || p.id} · {total} ảnh
-                        </small>
-                      </button>
-                    </li>
+                    <button
+                      type="button"
+                      key={p.id}
+                      className={`project-item ${selected ? 'is-selected' : ''}`}
+                      onClick={() => selectProject(p)}
+                      aria-current={selected ? 'page' : undefined}
+                    >
+                      <div className="project-item__top">
+                        <span className="project-item__name">{p.name}</span>
+                        {pending > 0 ? (
+                          <span className="pillar-badge pillar-badge--amber">{pending} cần kiểm tra</span>
+                        ) : (
+                          <span className="pillar-badge pillar-badge--slate">{p.pillars.length} nhóm</span>
+                        )}
+                      </div>
+                      <div className="project-item__meta">
+                        <span>{totalSaved.toLocaleString('vi-VN')} ảnh đã xếp</span>
+                      </div>
+                    </button>
                   );
                 })}
-              </ul>
+              </div>
             )}
           </aside>
 
-          {/* Main Project Workspace */}
-          <section className="pillar-main">
-            {!selectedProject ? (
-              <div className="pillar-card">
-                <div className="empty-state">
-                  <Sparkles size={32} />
-                  <strong>Chọn hoặc tự động tìm dự án bên trái</strong>
-                  <span>Mỗi dự án có thể cấu hình riêng danh sách Pillar, quy tắc phân loại và chế độ auto-commit.</span>
+          {/* Main Workspace */}
+          <main className="pillar-main">
+            {banner ? (
+              <div
+                className={`notice-banner notice-banner--${banner.tone}`}
+                role={banner.tone === 'error' ? 'alert' : 'status'}
+              >
+                <span>{banner.text}</span>
+                <button
+                  type="button"
+                  className="notice-banner__close"
+                  onClick={() => setBanner(null)}
+                  aria-label="Đóng thông báo"
+                >
+                  Đóng
+                </button>
+              </div>
+            ) : null}
+
+            {!health.gemini_configured ? (
+              <div className="notice-banner notice-banner--warn" role="status">
+                <div className="notice-banner__body">
+                  <AlertTriangle size={18} aria-hidden="true" style={{ flexShrink: 0 }} />
+                  <span>
+                    <strong>AI phân loại ảnh đang tắt</strong> — hệ thống đã tạm dừng tự động chạy nền. Hãy gắn mã khóa
+                    Gemini AI để tự động phân loại ảnh chính xác.
+                  </span>
+                </div>
+                <div className="notice-banner__actions">
+                  <button
+                    type="button"
+                    className="btn-outline btn-sm"
+                    onClick={() => setShowSystemModal(true)}
+                  >
+                    <Sparkles size={14} /> Kích hoạt AI ngay
+                  </button>
                 </div>
               </div>
+            ) : null}
+
+            {!activeProject ? (
+              <section className="pillar-card pillar-empty">
+                <FolderKanban size={30} />
+                <strong>Chọn một dự án ở cột bên trái để bắt đầu</strong>
+                <p>Mỗi dự án có bộ nhóm Pillar và quy tắc phân loại AI riêng, giữ nguyên toàn bộ ảnh gốc trên Drive.</p>
+                <div style={{ marginTop: 8 }}>
+                  <button type="button" className="btn-primary" onClick={() => setShowAddProject(true)}>
+                    <Plus size={15} /> Thêm dự án từ Google Drive
+                  </button>
+                </div>
+              </section>
             ) : (
               <>
-                <div className="pillar-hero">
-                  <div>
-                    <p className="eyebrow">
-                      <Cloud size={13} /> Cloud Runner · {selectedProject.pillar_root_rel}
-                    </p>
-                    <h1>{selectedProject.name}</h1>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                      <span className="slug-bar">
-                        /pillar-sorter/{selectedProject.slug || selectedProject.id}
+                {/* Project Header + Clean Pillar Counts */}
+                <section className="project-header">
+                  <div className="project-header__top">
+                    <div className="project-header__title-wrap">
+                      <h1 className="project-header__title">{activeProject.name}</h1>
+                      <div className="project-header__meta">
+                        <span>Thư mục đích: {activeProject.pillar_root_rel}</span>
+                        {activeProject.pillar_link ? (
+                          <a
+                            className="project-header__link"
+                            href={activeProject.pillar_link}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Mở trên Drive <ExternalLink size={13} />
+                          </a>
+                        ) : null}
                         <button
                           type="button"
-                          onClick={() => void handleCopySlugLink(selectedProject.slug || selectedProject.id)}
-                          aria-label="Copy link dự án"
-                          style={{ border: 0, background: 'transparent', padding: 0, display: 'inline-flex', color: 'inherit' }}
+                          className="btn-icon"
+                          onClick={() => void handleCopyProjectLink()}
+                          title="Sao chép liên kết dự án"
+                          aria-label="Sao chép liên kết dự án"
                         >
-                          <Copy size={13} />
+                          <Copy size={14} />
                         </button>
-                      </span>
-                      {selectedProject.pillar_link?.startsWith('https://') ? (
-                        <a
-                          className="btn-outline"
-                          style={{ minHeight: 30, padding: '0 10px', fontSize: '0.76rem' }}
-                          href={selectedProject.pillar_link}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          Mở thư mục Pillar <ExternalLink size={12} />
-                        </a>
-                      ) : null}
+                      </div>
                     </div>
-                  </div>
-                  <div className="pillar-hero__actions">
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={() => void handleRunAllCloud()}
-                      disabled={Boolean(busyMsg) || shoots.every((s) => s.new_total === 0)}
-                    >
-                      <Play size={14} /> Chạy Cloud tất cả đợt mới
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-outline"
-                      onClick={() => void loadProjectData(selectedProject.id, true)}
-                      disabled={Boolean(busyMsg)}
-                    >
-                      <RefreshCw size={15} /> Làm mới
-                    </button>
-                    <a
-                      className="btn-outline"
-                      href={api.csvDownloadUrl(selectedProject.slug || selectedProject.id)}
-                      download={`phan-loai-pillar-${selectedProject.slug || selectedProject.id}.csv`}
-                    >
-                      <Download size={15} /> CSV
-                    </a>
-                  </div>
-                </div>
 
-                {/* Per-pillar summary cards */}
-                <div className="pillar-stats-row">
-                  {selectedProject.pillars.map((pl) => (
-                    <div className="pillar-stat-card" key={pl.key}>
-                      <span>
-                        <i className="pillar-dot" style={{ background: pl.color }} />
-                        {pl.folder_name}
-                      </span>
-                      <strong>{selectedProject.stats?.by_pillar?.[pl.key] || 0} ảnh</strong>
-                    </div>
-                  ))}
-                  <div className="pillar-stat-card">
-                    <span>Chờ duyệt giáp ranh</span>
-                    <strong style={{ color: (selectedProject.stats?.pending_review || 0) > 0 ? '#b45309' : undefined }}>
-                      {selectedProject.stats?.pending_review || 0} ảnh
-                    </strong>
-                  </div>
-                </div>
-
-                {/* Live active job progress banners */}
-                {activeJobs.map((j) => {
-                  const pct = j.total_files > 0 ? Math.min(100, Math.round((j.done_files / j.total_files) * 100)) : 12;
-                  return (
-                    <div className="pillar-job-banner" key={j.id} role="status" aria-live="polite">
-                      <div className="pillar-job-banner__top">
-                        <div>
-                          <strong>
-                            Đợt {j.shoot_name} · {jobStatusLabel(j.status)}
-                          </strong>
-                          <div style={{ fontSize: '0.82rem', color: 'var(--muted)', marginTop: 2 }}>
-                            {j.stage_message}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <span className="pillar-badge pillar-badge--blue">
-                            {j.done_files}/{j.total_files || '?'} ({pct}%)
-                          </span>
-                          <button type="button" className="btn-danger-outline" onClick={() => void handleCancelJob(j.id)}>
-                            <Square size={13} /> Hủy
+                    <div className="project-header__actions">
+                      {pendingReviewTotal > 0 && activeTab !== 'review' ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() => setActiveTab('review')}
+                          >
+                            <Layers size={15} /> Kiểm tra ảnh ({pendingReviewTotal})
                           </button>
-                        </div>
-                      </div>
-                      <div className="pillar-progress-track">
-                        <div className="pillar-progress-fill" style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {/* Pending review CTA banner */}
-                {reviewJobs.map((j) => (
-                  <div
-                    className="pillar-job-banner"
-                    key={j.id}
-                    style={{ borderColor: '#f6b979', background: '#fffaf3' }}
-                  >
-                    <div className="pillar-job-banner__top">
-                      <div>
-                        <strong>
-                          Đợt {j.shoot_name} đã phân loại xong — {j.borderline_count} ảnh giáp ranh cần duyệt
-                        </strong>
-                        <div style={{ fontSize: '0.82rem', color: '#7c2d12', marginTop: 2 }}>{j.stage_message}</div>
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="btn-outline"
-                          onClick={() => {
-                            setReviewFilter('borderline');
-                            setActiveTab('review');
-                          }}
-                        >
-                          <ImageIcon size={15} /> Soi ảnh giáp ranh
-                        </button>
+                          {totalNewImages > 0 ? (
+                            <button
+                              type="button"
+                              className="btn-outline"
+                              onClick={handleRunAllShoots}
+                              disabled={!!busyMsg || hasActiveJob}
+                            >
+                              <Play size={14} /> Phân loại đợt mới ({totalNewImages})
+                            </button>
+                          ) : null}
+                        </>
+                      ) : totalNewImages > 0 ? (
                         <button
                           type="button"
                           className="btn-primary"
-                          onClick={() => void handleCommitJob(j.id)}
-                          disabled={Boolean(busyMsg)}
+                          onClick={handleRunAllShoots}
+                          disabled={!!busyMsg || hasActiveJob}
                         >
-                          <CheckCircle2 size={15} /> Duyệt &amp; Copy vào Pillar
+                          <Play size={15} /> Phân loại đợt mới ({totalNewImages} ảnh)
                         </button>
-                      </div>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        className="btn-outline"
+                        onClick={() => void handleRefreshProject()}
+                        disabled={!!busyMsg}
+                      >
+                        <RefreshCw size={15} /> Cập nhật
+                      </button>
                     </div>
                   </div>
-                ))}
 
-                {/* Tabs */}
-                <nav className="pillar-tabs" aria-label="Phân khu dự án">
-                  <button
-                    type="button"
-                    className={activeTab === 'shoots' ? 'pillar-tab is-active' : 'pillar-tab'}
-                    onClick={() => setActiveTab('shoots')}
-                  >
-                    <FolderKanban size={15} /> Đợt chụp ({shoots.length})
-                  </button>
-                  <button
-                    type="button"
-                    className={activeTab === 'review' ? 'pillar-tab is-active' : 'pillar-tab'}
-                    onClick={() => setActiveTab('review')}
-                  >
-                    <Sparkles size={15} /> Duyệt &amp; Đổi Pillar ({items.length})
-                  </button>
-                  <button
-                    type="button"
-                    className={activeTab === 'ledger' ? 'pillar-tab is-active' : 'pillar-tab'}
-                    onClick={() => setActiveTab('ledger')}
-                  >
-                    <Layers size={15} /> Lịch sử &amp; CSV ({selectedProject.stats?.total_committed || 0})
-                  </button>
-                  <button
-                    type="button"
-                    className={activeTab === 'settings' ? 'pillar-tab is-active' : 'pillar-tab'}
-                    onClick={() => setActiveTab('settings')}
-                  >
-                    <Settings size={15} /> Cấu hình Pillar
-                  </button>
-                </nav>
+                  <div className="pillar-metrics">
+                    {activeProject.pillars.map((pl) => (
+                      <div className="pillar-metric" key={pl.key}>
+                        <span className="pillar-metric__label" title={pl.name}>
+                          <span
+                            className="pillar-metric__dot"
+                            style={{ background: pl.color || '#1d4ed8' }}
+                            aria-hidden="true"
+                          />
+                          {pl.name}
+                        </span>
+                        <span className="pillar-metric__value">
+                          {getDisplayByPillar(activeProject, pl.key).toLocaleString('vi-VN')} ảnh
+                        </span>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className={`pillar-metric ${pendingReviewTotal > 0 ? 'pillar-metric--review' : ''}`}
+                      onClick={() => setActiveTab('review')}
+                    >
+                      <span className="pillar-metric__label">Chờ kiểm tra trước khi lưu</span>
+                      <span className="pillar-metric__value">
+                        {pendingReviewTotal.toLocaleString('vi-VN')} ảnh
+                      </span>
+                    </button>
+                  </div>
+                </section>
 
-                {/* Tab 1: Shoots */}
-                {activeTab === 'shoots' ? (
-                  <div className="pillar-card">
-                    <div className="pillar-card__head">
-                      <h2>Danh sách folder chụp trong Source</h2>
-                      <span style={{ color: 'var(--muted)', fontSize: '0.8rem' }}>
-                        Tự động ưu tiên JPG có sẵn · Chỉ xuất RAW khi chưa có JPG
+                {/* Active Processing Job Progress */}
+                {activeJobs.map((job) => {
+                  const hasTotal = job.total_files > 0;
+                  const pct = hasTotal ? Math.min(100, Math.round((job.done_files / job.total_files) * 100)) : 0;
+                  return (
+                    <section className="job-banner" key={job.id} aria-live="polite">
+                      <div className="job-banner__top">
+                        <div className="job-banner__title">
+                          <Loader2 size={16} className="spin" aria-hidden="true" />
+                          <span>
+                            Đợt {job.shoot_name} — {jobStatusLabel(job.status)}
+                          </span>
+                          {hasTotal ? (
+                            <span className="pillar-badge pillar-badge--blue">
+                              {job.done_files}/{job.total_files} ({pct}%)
+                            </span>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-outline btn-sm"
+                          onClick={() => void handleCancelJob(job.id)}
+                        >
+                          <Square size={13} /> Dừng xử lý
+                        </button>
+                      </div>
+                      <div className="job-banner__stage">{job.stage_message}</div>
+                      <div className="job-progress" role="progressbar" aria-valuenow={hasTotal ? pct : undefined} aria-valuemin={0} aria-valuemax={100}>
+                        <div
+                          className={`job-progress__bar ${hasTotal ? '' : 'is-indeterminate'}`}
+                          style={hasTotal ? { width: `${pct}%` } : undefined}
+                        />
+                      </div>
+                    </section>
+                  );
+                })}
+
+                {/* Single Collapsed Review Summary Bar (replaces 20 stacked banners!) */}
+                {reviewJobs.length > 0 && activeTab !== 'review' ? (
+                  <section className="review-summary-bar" aria-live="polite">
+                    <div className="review-summary-bar__text">
+                      <strong>
+                        Có {reviewJobs.length} đợt chụp ({pendingReviewTotal.toLocaleString('vi-VN')} ảnh) đang chờ kiểm tra
+                      </strong>
+                      <span>
+                        Kiểm tra nhanh nhóm Pillar rồi bấm lưu — toàn bộ ảnh gốc trong Source luôn được giữ nguyên.
                       </span>
                     </div>
+                    <div className="review-summary-bar__actions">
+                      <button
+                        type="button"
+                        className="btn-outline btn-sm"
+                        onClick={() => setActiveTab('review')}
+                      >
+                        Kiểm tra ngay
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-soft btn-sm"
+                        onClick={confirmCommitAllReviews}
+                        disabled={!!busyMsg}
+                      >
+                        <CheckCircle2 size={14} /> Lưu tất cả vào Drive
+                      </button>
+                    </div>
+                  </section>
+                ) : null}
 
-                    {shoots.length === 0 ? (
-                      <div className="empty-state">
-                        <FolderSearch size={28} />
-                        <strong>Chưa thấy folder ảnh nào trong Source</strong>
-                        <span>Khi có folder ngày chụp mới (JPG hoặc RAW), bấm Làm mới hoặc bật Auto-Watch.</span>
+                {/* Accessible Tabs */}
+                <div className="pillar-tabs" role="tablist" aria-label="Khu vực làm việc của dự án">
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-shoots"
+                    aria-selected={activeTab === 'shoots'}
+                    aria-controls="panel-shoots"
+                    className="pillar-tab"
+                    onClick={() => setActiveTab('shoots')}
+                  >
+                    Đợt chụp
+                    <span className="pillar-tab__count">{shoots.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-review"
+                    aria-selected={activeTab === 'review'}
+                    aria-controls="panel-review"
+                    className="pillar-tab"
+                    onClick={() => setActiveTab('review')}
+                  >
+                    Kiểm tra ảnh
+                    <span className={`pillar-tab__count ${pendingReviewTotal > 0 ? 'pillar-tab__count--warn' : ''}`}>
+                      {pendingReviewTotal}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-ledger"
+                    aria-selected={activeTab === 'ledger'}
+                    aria-controls="panel-ledger"
+                    className="pillar-tab"
+                    onClick={() => setActiveTab('ledger')}
+                  >
+                    Đã lưu
+                    <span className="pillar-tab__count">{committedTotal}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="tab-settings"
+                    aria-selected={activeTab === 'settings'}
+                    aria-controls="panel-settings"
+                    className="pillar-tab"
+                    onClick={() => setActiveTab('settings')}
+                  >
+                    Thiết lập dự án
+                  </button>
+                </div>
+
+                {/* ==================== TAB 1: ĐỢT CHỤP ==================== */}
+                {activeTab === 'shoots' ? (
+                  <section
+                    id="panel-shoots"
+                    role="tabpanel"
+                    aria-labelledby="tab-shoots"
+                    className="pillar-card"
+                  >
+                    <div className="pillar-card__head">
+                      <div>
+                        <h2>Các đợt chụp trong thư mục Source</h2>
+                        <p className="pillar-card__sub">
+                          Sắp xếp theo ngày chụp mới nhất trước. Ưu tiên dùng ảnh JPG có sẵn; tự xuất từ file RAW nếu chưa có bản JPG.
+                        </p>
+                      </div>
+                    </div>
+
+                    {loadingProject ? (
+                      <div className="ps-skeleton-list" aria-label="Đang tải danh sách đợt chụp">
+                        <div className="ps-skeleton-row" />
+                        <div className="ps-skeleton-row" />
+                        <div className="ps-skeleton-row" />
+                      </div>
+                    ) : shoots.length === 0 ? (
+                      <div className="pillar-empty">
+                        <FolderOpen size={28} />
+                        <strong>Chưa có đợt chụp nào trong thư mục Source</strong>
+                        <p>Khi tải thư mục ngày chụp mới (JPG hoặc RAW) lên Google Drive, bấm “Cập nhật” để hệ thống nhận diện.</p>
                       </div>
                     ) : (
                       <div className="shoot-list">
                         {shoots.map((sh) => {
-                          const running = isJobActive(sh.latest_job?.status);
-                          const waitingReview = sh.latest_job?.status === 'review';
+                          const lj = sh.latest_job;
+                          const running = isJobActive(lj?.status);
+                          const inReview = lj?.status === 'review';
                           return (
                             <article className="shoot-row" key={sh.shoot_ref}>
                               <div className="shoot-row__info">
                                 <div className="shoot-row__title">
-                                  <strong>{sh.shoot_name}</strong>
-                                  {sh.new_total > 0 ? (
-                                    <span className="pillar-badge pillar-badge--blue">{sh.new_total} ảnh mới</span>
-                                  ) : (
-                                    <span className="pillar-badge pillar-badge--green">Đã đủ</span>
-                                  )}
-                                  {sh.latest_job ? (
-                                    <span
-                                      className={
-                                        sh.latest_job.status === 'done'
-                                          ? 'pillar-badge pillar-badge--green'
-                                          : sh.latest_job.status === 'review'
-                                            ? 'pillar-badge pillar-badge--amber'
-                                            : sh.latest_job.status === 'error'
-                                              ? 'pillar-badge pillar-badge--red'
-                                              : 'pillar-badge pillar-badge--slate'
-                                      }
-                                    >
-                                      {jobStatusLabel(sh.latest_job.status)}
+                                  <span>{sh.shoot_name}</span>
+                                  {running ? (
+                                    <span className="pillar-badge pillar-badge--blue">
+                                      <Loader2 size={12} className="spin" /> {jobStatusLabel(lj!.status)}
                                     </span>
-                                  ) : null}
+                                  ) : inReview ? (
+                                    <span className="pillar-badge pillar-badge--amber">
+                                      Cần kiểm tra ({lj!.total_files} ảnh)
+                                    </span>
+                                  ) : sh.new_total > 0 ? (
+                                    <span className="pillar-badge pillar-badge--blue">
+                                      {sh.new_total} ảnh mới
+                                    </span>
+                                  ) : (
+                                    <span className="pillar-badge pillar-badge--green">Đã xếp xong</span>
+                                  )}
                                 </div>
                                 <div className="shoot-row__meta">
-                                  Mới: <b>{sh.new_jpg_count}</b> JPG sẵn · <b>{sh.new_raw_only_count}</b> RAW cần xuất ·
-                                  Đã xử lý trước đó: <b>{sh.already_processed}</b>
+                                  {sh.new_total > 0 ? (
+                                    <>
+                                      Chưa xếp: {sh.new_jpg_count} JPG sẵn
+                                      {sh.new_raw_only_count > 0 ? ` · ${sh.new_raw_only_count} ảnh RAW chưa có JPG` : ''}
+                                      {sh.already_processed > 0 ? ` · Đã có trên Drive: ${sh.already_processed}` : ''}
+                                    </>
+                                  ) : (
+                                    <>{sh.already_processed} ảnh đã xếp vào thư mục Pillar trên Drive</>
+                                  )}
                                 </div>
                               </div>
 
                               <div className="shoot-row__actions">
-                                {waitingReview && sh.latest_job ? (
+                                {inReview && lj ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn-soft btn-sm"
+                                      onClick={() => openShootInReview(sh.shoot_name)}
+                                    >
+                                      Kiểm tra ảnh
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn-outline btn-sm"
+                                      onClick={() => confirmCommitJob(lj)}
+                                      disabled={!!busyMsg}
+                                    >
+                                      <CheckCircle2 size={14} /> Lưu vào Drive
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn-icon"
+                                      onClick={() => confirmDiscardJob(lj)}
+                                      title="Xóa bản nháp kiểm tra để chạy lại"
+                                      aria-label={`Xóa bản nháp đợt ${sh.shoot_name}`}
+                                      disabled={!!busyMsg}
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  </>
+                                ) : sh.new_total > 0 ? (
                                   <button
                                     type="button"
-                                    className="btn-primary"
-                                    onClick={() => void handleCommitJob(sh.latest_job!.id)}
+                                    className="btn-soft btn-sm"
+                                    onClick={() => handleRunShoot(sh)}
+                                    disabled={running || !!busyMsg}
                                   >
-                                    <Check size={15} /> Duyệt &amp; Copy
+                                    <Play size={14} /> Phân loại đợt này
                                   </button>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    className="btn-primary"
-                                    disabled={running || sh.new_total === 0}
-                                    onClick={() => void handleRunShoot(sh)}
-                                  >
-                                    <Play size={14} /> {running ? 'Đang chạy...' : 'Chạy đợt này'}
-                                  </button>
+                                  <span className="pillar-badge pillar-badge--slate">Đã xong</span>
                                 )}
                               </div>
                             </article>
@@ -929,391 +1475,670 @@ export default function PillarSorterApp() {
                         })}
                       </div>
                     )}
-                  </div>
+                  </section>
                 ) : null}
 
-                {/* Tab 2: Review & 1-Click Override */}
+                {/* ==================== TAB 2: DARKROOM KIỂM TRA ẢNH ==================== */}
                 {activeTab === 'review' ? (
-                  <div className="pillar-card">
-                    <div className="review-toolbar">
-                      <div className="filter-pills" role="group" aria-label="Lọc ảnh theo trạng thái hoặc Pillar">
+                  <section
+                    id="panel-review"
+                    role="tabpanel"
+                    aria-labelledby="tab-review"
+                    className="darkroom-panel"
+                  >
+                    <div className="darkroom-toolbar">
+                      <div className="darkroom-filters" role="group" aria-label="Bộ lọc ảnh kiểm tra">
                         <button
                           type="button"
-                          className={reviewFilter === 'borderline' ? 'filter-pill is-active' : 'filter-pill'}
-                          onClick={() => setReviewFilter('borderline')}
+                          className={`dr-pill ${reviewMode === 'needs_review' ? 'is-active' : ''}`}
+                          onClick={() => {
+                            setReviewMode('needs_review');
+                            setReviewPage(0);
+                            setSelectedItemIds([]);
+                          }}
                         >
-                          Giáp ranh ({items.filter((i) => i.needs_review || i.status === 'review').length})
+                          Cần kiểm tra ({needsReviewTotal})
                         </button>
                         <button
                           type="button"
-                          className={reviewFilter === 'all' ? 'filter-pill is-active' : 'filter-pill'}
-                          onClick={() => setReviewFilter('all')}
+                          className={`dr-pill ${reviewMode === 'all' ? 'is-active' : ''}`}
+                          onClick={() => {
+                            setReviewMode('all');
+                            setReviewPage(0);
+                            setSelectedItemIds([]);
+                          }}
                         >
-                          Tất cả ({items.length})
+                          Tất cả chờ lưu ({pendingReviewTotal})
                         </button>
-                        {selectedProject.pillars.map((pl) => (
+                        {activeProject.pillars.map((pl) => (
                           <button
                             type="button"
                             key={pl.key}
-                            className={reviewFilter === pl.key ? 'filter-pill is-active' : 'filter-pill'}
-                            onClick={() => setReviewFilter(pl.key)}
+                            className={`dr-pill ${reviewMode === pl.key ? 'is-active' : ''}`}
+                            onClick={() => {
+                              setReviewMode(pl.key);
+                              setReviewPage(0);
+                              setSelectedItemIds([]);
+                            }}
                           >
-                            <i className="pillar-dot" style={{ background: pl.color }} />
-                            {pl.name} ({items.filter((i) => i.pillar_key === pl.key).length})
+                            {pl.name}
                           </button>
                         ))}
                       </div>
 
-                      {/* Quick contact-sheet viewer chips for latest job */}
-                      {jobs[0]?.sheets?.length ? (
-                        <div className="filter-pills">
-                          {jobs[0].sheets.slice(0, 6).map((sh) => (
-                            <button
-                              type="button"
-                              key={sh}
-                              className="btn-outline"
-                              style={{ minHeight: 34, padding: '0 10px', fontSize: '0.76rem' }}
-                              onClick={() =>
-                                setLightbox({
-                                  title: `Contact Sheet · ${sh}`,
-                                  subtitle: `Đợt ${jobs[0].shoot_name}`,
-                                  src: api.sheetUrl(jobs[0].id, sh),
-                                })
-                              }
-                            >
-                              <ImageIcon size={13} /> {sh}
-                            </button>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    {reviewItems.length === 0 ? (
-                      <div className="empty-state">
-                        <CheckCircle2 size={28} />
-                        <strong>Không có ảnh nào trong bộ lọc này</strong>
-                        <span>Chạy một đợt chụp mới hoặc chuyển sang bộ lọc &ldquo;Tất cả&rdquo;.</span>
-                      </div>
-                    ) : (
-                      <div className="review-grid">
-                        {reviewItems.map((it) => (
-                          <article
-                            className={it.needs_review ? 'review-card is-borderline' : 'review-card'}
-                            key={it.id}
-                          >
-                            <button
-                              type="button"
-                              className="review-card__thumb"
-                              onClick={() =>
-                                setLightbox({
-                                  title: it.filename,
-                                  subtitle: `${it.shoot_name} · ${it.reason} (${Math.round(it.confidence * 100)}%)`,
-                                  src: api.thumbUrl(it.job_id, it.id),
-                                })
-                              }
-                              aria-label={`Phóng to ảnh ${it.filename}`}
-                            >
-                              <img
-                                src={api.thumbUrl(it.job_id, it.id)}
-                                alt={it.filename}
-                                loading="lazy"
-                                decoding="async"
-                              />
-                              <span className="review-card__conf">{Math.round(it.confidence * 100)}%</span>
-                            </button>
-
-                            <div className="review-card__body">
-                              <div className="review-card__name" title={it.filename}>
-                                {it.filename}
-                              </div>
-                              <div className="review-card__reason">
-                                {it.shoot_name} · {it.reason}
-                              </div>
-                              <div className="pillar-switch-row" role="group" aria-label={`Chọn pillar cho ${it.filename}`}>
-                                {selectedProject.pillars.map((pl) => {
-                                  const selected = it.pillar_key === pl.key;
-                                  return (
-                                    <button
-                                      type="button"
-                                      key={pl.key}
-                                      className={selected ? 'pillar-switch-btn is-selected' : 'pillar-switch-btn'}
-                                      style={selected ? { background: pl.color } : undefined}
-                                      aria-pressed={selected}
-                                      onClick={() => void handleOverrideItem(it, pl.key)}
-                                    >
-                                      {pl.name}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-
-                {/* Tab 3: Ledger & CSV */}
-                {activeTab === 'ledger' ? (
-                  <div className="pillar-card">
-                    <div className="pillar-card__head">
-                      <h2>Sổ nhật ký phân loại (phan-loai-pillar.csv)</h2>
-                      <search>
-                        <form
-                          style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}
-                          onSubmit={(e) => e.preventDefault()}
+                      <div className="darkroom-controls">
+                        <label className="sr-only" htmlFor="review-shoot-select">
+                          Lọc theo đợt chụp
+                        </label>
+                        <select
+                          id="review-shoot-select"
+                          className="dr-select"
+                          value={reviewShootFilter}
+                          onChange={(e) => {
+                            setReviewShootFilter(e.target.value);
+                            setReviewPage(0);
+                            setSelectedItemIds([]);
+                          }}
                         >
-                          <label htmlFor="ledger-q" className="sr-only">
-                            Tìm theo tên file hoặc ngày chụp
-                          </label>
-                          <input
-                            id="ledger-q"
-                            type="search"
-                            value={ledgerSearch}
-                            onChange={(e) => setLedgerSearch(e.target.value)}
-                            placeholder="Tìm tên file, đợt chụp..."
-                            autoCorrect="off"
-                            spellCheck={false}
-                            style={{
-                              minHeight: 38,
-                              padding: '0 12px',
-                              border: '1px solid #d5dce7',
-                              borderRadius: 10,
-                            }}
-                          />
+                          <option value="">Tất cả đợt chụp ({reviewShootNames.length})</option>
+                          {reviewShootNames.map((name) => (
+                            <option key={name} value={name}>
+                              Đợt {name}
+                            </option>
+                          ))}
+                        </select>
+
+                        {visibleSheets.length > 0 ? (
                           <select
-                            aria-label="Lọc theo Pillar"
-                            value={ledgerPillarFilter}
-                            onChange={(e) => setLedgerPillarFilter(e.target.value)}
-                            style={{
-                              minHeight: 38,
-                              padding: '0 10px',
-                              border: '1px solid #d5dce7',
-                              borderRadius: 10,
-                              background: '#fff',
+                            className="dr-select"
+                            aria-label="Xem bảng ảnh tổng quan"
+                            value=""
+                            onChange={(e) => {
+                              const idx = Number(e.target.value);
+                              const chosen = visibleSheets[idx];
+                              if (chosen) {
+                                setLightboxSheet({
+                                  title: `Bảng ảnh tổng quan — ${chosen.label}`,
+                                  subtitle: `Đợt ${chosen.shootName}`,
+                                  url: api.sheetUrl(chosen.jobId, chosen.name),
+                                });
+                              }
                             }}
                           >
-                            <option value="all">Tất cả Pillar</option>
-                            {selectedProject.pillars.map((pl) => (
-                              <option value={pl.key} key={pl.key}>
-                                {pl.folder_name}
+                            <option value="">Xem bảng ảnh ({visibleSheets.length} tờ)…</option>
+                            {visibleSheets.map((sh, i) => (
+                              <option key={`${sh.jobId}-${sh.name}`} value={i}>
+                                {sh.label}
                               </option>
                             ))}
                           </select>
-                        </form>
-                      </search>
+                        ) : null}
+
+                        {currentReviewJobForFilter ? (
+                          <button
+                            type="button"
+                            className="dr-btn dr-btn--primary"
+                            onClick={() => confirmCommitJob(currentReviewJobForFilter)}
+                            disabled={!!busyMsg}
+                          >
+                            <CheckCircle2 size={14} /> Lưu đợt này vào Drive
+                          </button>
+                        ) : reviewJobs.length > 0 ? (
+                          <button
+                            type="button"
+                            className="dr-btn dr-btn--primary"
+                            onClick={confirmCommitAllReviews}
+                            disabled={!!busyMsg}
+                          >
+                            <CheckCircle2 size={14} /> Lưu tất cả vào Drive
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
 
-                    <div className="ledger-table-wrap">
-                      <table className="ledger-table">
-                        <thead>
-                          <tr>
-                            <th>File đích</th>
-                            <th>Đợt chụp</th>
-                            <th>Nguồn</th>
-                            <th>Pillar</th>
-                            <th>Độ tin cậy</th>
-                            <th>Ghi chú AI</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {ledgerItems.length === 0 ? (
-                            <tr>
-                              <td colSpan={6} style={{ textAlign: 'center', color: 'var(--muted)', padding: 28 }}>
-                                Chưa có ảnh nào được lưu vào Pillar.
-                              </td>
-                            </tr>
-                          ) : (
-                            ledgerItems.slice(0, 250).map((it) => {
-                              const p = pillarByKey[it.pillar_key];
-                              return (
+                    {/* Batch Selection Bar */}
+                    {selectedItemIds.length > 0 ? (
+                      <div className="darkroom-batch-bar" role="region" aria-label="Thao tác hàng loạt">
+                        <div className="darkroom-batch-bar__left">
+                          <span>Đã chọn {selectedItemIds.length} ảnh</span>
+                          <button
+                            type="button"
+                            className="dr-btn"
+                            onClick={() => setSelectedItemIds([])}
+                          >
+                            Bỏ chọn
+                          </button>
+                        </div>
+                        <div className="darkroom-batch-bar__right">
+                          <span style={{ fontSize: '0.8rem', color: '#cbd5e1' }}>Đổi hàng loạt sang:</span>
+                          {activeProject.pillars.map((pl) => (
+                            <button
+                              type="button"
+                              key={pl.key}
+                              className="dr-btn dr-btn--primary"
+                              onClick={() => void handleBatchOverride(pl.key)}
+                              disabled={!!busyMsg}
+                            >
+                              {pl.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {/* Subbar: Range info + Select all on page + Keyboard hint */}
+                    <div className="darkroom-subbar">
+                      <div className="darkroom-subbar__left">
+                        {reviewItems.length > 0 ? (
+                          <>
+                            <button
+                              type="button"
+                              className="dr-btn"
+                              onClick={() => {
+                                const pageIds = reviewItems.map((x) => x.id);
+                                const allSelected = pageIds.every((id) => selectedItemIds.includes(id));
+                                setSelectedItemIds(allSelected ? [] : pageIds);
+                              }}
+                            >
+                              {reviewItems.every((x) => selectedItemIds.includes(x.id))
+                                ? 'Bỏ chọn trang này'
+                                : `Chọn cả ${reviewItems.length} ảnh trang này`}
+                            </button>
+                            <span>
+                              Hiển thị {reviewPage * REVIEW_PAGE_SIZE + 1}–
+                              {Math.min((reviewPage + 1) * REVIEW_PAGE_SIZE, reviewTotal)} trên tổng{' '}
+                              {reviewTotal.toLocaleString('vi-VN')} ảnh
+                            </span>
+                          </>
+                        ) : (
+                          <span>Không có ảnh nào khớp bộ lọc hiện tại</span>
+                        )}
+                      </div>
+                      <span>Mẹo: giữ Shift để chọn nhiều ảnh · bấm ảnh để mở soi lớn & dùng phím ← →, 1/2/3</span>
+                    </div>
+
+                    {reviewLoading ? (
+                      <div className="pillar-empty">
+                        <Loader2 size={26} className="spin" />
+                        <strong>Đang tải ảnh kiểm tra…</strong>
+                      </div>
+                    ) : reviewItems.length === 0 ? (
+                      <div className="pillar-empty">
+                        <CheckCircle2 size={30} />
+                        {reviewMode === 'needs_review' && pendingReviewTotal > 0 ? (
+                          <>
+                            <strong>Tuyệt vời — đã kiểm tra hết ảnh AI chưa chắc chắn!</strong>
+                            <p>Bạn có thể xem toàn bộ ảnh chờ lưu hoặc bấm “Lưu tất cả vào Drive”.</p>
+                            <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="dr-btn"
+                                onClick={() => {
+                                  setReviewMode('all');
+                                  setReviewPage(0);
+                                }}
+                              >
+                                Xem toàn bộ {pendingReviewTotal} ảnh chờ lưu
+                              </button>
+                              {reviewJobs.length > 0 ? (
+                                <button
+                                  type="button"
+                                  className="dr-btn dr-btn--primary"
+                                  onClick={confirmCommitAllReviews}
+                                >
+                                  Lưu tất cả vào Drive
+                                </button>
+                              ) : null}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <strong>Chưa có ảnh nào đang chờ kiểm tra</strong>
+                            <p>Hãy chuyển sang mục “Đợt chụp” để chạy phân loại cho một đợt ảnh mới.</p>
+                            <button
+                              type="button"
+                              className="dr-btn"
+                              style={{ marginTop: 8 }}
+                              onClick={() => setActiveTab('shoots')}
+                            >
+                              Về mục Đợt chụp
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="review-grid">
+                          {reviewItems.map((it, idx) => {
+                            const confPct = Math.round(it.confidence * 100);
+                            const isLow = it.needs_review && !it.reviewed_by_human;
+                            const isSelected = selectedItemIds.includes(it.id);
+                            return (
+                              <article
+                                className={`review-card ${isSelected ? 'is-selected' : ''}`}
+                                key={it.id}
+                              >
+                                <div className="review-card__thumb-wrap">
+                                  <label
+                                    className="review-card__check"
+                                    onClick={(e: ReactMouseEvent<HTMLLabelElement>) => {
+                                      e.stopPropagation();
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isSelected}
+                                      aria-label={`Chọn ảnh ${it.filename}`}
+                                      onChange={() => {}}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleSelectItem(idx, it.id, e.shiftKey);
+                                      }}
+                                    />
+                                  </label>
+
+                                  <PhotoThumb
+                                    src={api.thumbUrl(it.job_id, it.id)}
+                                    alt={`${it.filename} — Đợt ${it.shoot_name}`}
+                                    onClick={() => setLightboxItemIndex(idx)}
+                                  />
+
+                                  <span
+                                    className={`review-card__conf ${
+                                      it.reviewed_by_human ? 'is-human' : isLow ? 'is-low' : ''
+                                    }`}
+                                  >
+                                    {it.reviewed_by_human ? 'Đã chọn tay' : `${confPct}%`}
+                                  </span>
+                                </div>
+
+                                <div className="review-card__body">
+                                  <div className="review-card__name" title={it.filename}>
+                                    {it.filename}
+                                  </div>
+                                  <div className="review-card__reason">
+                                    Đợt {it.shoot_name} · {it.reason || 'Chờ xác nhận nhóm'}
+                                  </div>
+                                  <div className="pillar-switch-row" role="group" aria-label={`Chọn nhóm cho ${it.filename}`}>
+                                    {activeProject.pillars.map((pl) => (
+                                      <button
+                                        type="button"
+                                        key={pl.key}
+                                        className={`pillar-switch-btn ${it.pillar_key === pl.key ? 'is-active' : ''}`}
+                                        title={pl.name}
+                                        onClick={() => void handleOverrideItem(it, pl.key)}
+                                      >
+                                        {pl.name}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+
+                        {reviewTotalPages > 1 ? (
+                          <div className="darkroom-pagination">
+                            <span>
+                              Trang {reviewPage + 1} / {reviewTotalPages} ({reviewTotal.toLocaleString('vi-VN')} ảnh)
+                            </span>
+                            <div className="darkroom-pagination__btns">
+                              <button
+                                type="button"
+                                className="dr-btn"
+                                disabled={reviewPage === 0}
+                                onClick={() => {
+                                  setReviewPage((p) => Math.max(0, p - 1));
+                                  setSelectedItemIds([]);
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                              >
+                                <ChevronLeft size={15} /> Trang trước
+                              </button>
+                              <button
+                                type="button"
+                                className="dr-btn"
+                                disabled={reviewPage + 1 >= reviewTotalPages}
+                                onClick={() => {
+                                  setReviewPage((p) => Math.min(reviewTotalPages - 1, p + 1));
+                                  setSelectedItemIds([]);
+                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                }}
+                              >
+                                Trang sau <ChevronRight size={15} />
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                  </section>
+                ) : null}
+
+                {/* ==================== TAB 3: ĐÃ LƯU (LEDGER) ==================== */}
+                {activeTab === 'ledger' ? (
+                  <section
+                    id="panel-ledger"
+                    role="tabpanel"
+                    aria-labelledby="tab-ledger"
+                    className="pillar-card"
+                  >
+                    <div className="pillar-card__head">
+                      <div>
+                        <h2>Ảnh đã lưu vào thư mục Pillar</h2>
+                        <p className="pillar-card__sub">
+                          Đổi nhóm Pillar ở bảng dưới sẽ tự động di chuyển file ảnh sang đúng thư mục trên Google Drive.
+                        </p>
+                      </div>
+                      <a
+                        className="btn-outline btn-sm"
+                        href={api.csvDownloadUrl(activeProject.id)}
+                        download
+                      >
+                        <Download size={14} /> Tải file CSV
+                      </a>
+                    </div>
+
+                    <div className="ledger-toolbar">
+                      <div className="ledger-toolbar__filters">
+                        <label htmlFor="ledger-search" className="sr-only">
+                          Tìm kiếm ảnh đã lưu
+                        </label>
+                        <input
+                          id="ledger-search"
+                          type="search"
+                          className="ps-input ps-input--sm"
+                          style={{ maxWidth: 280 }}
+                          placeholder="Tìm tên ảnh, đợt chụp hoặc lý do…"
+                          value={ledgerQuery}
+                          onChange={(e) => {
+                            setLedgerQuery(e.target.value);
+                            setLedgerPage(0);
+                          }}
+                        />
+                        <label htmlFor="ledger-pillar-filter" className="sr-only">
+                          Lọc theo nhóm Pillar
+                        </label>
+                        <select
+                          id="ledger-pillar-filter"
+                          className="ps-select ps-select--sm"
+                          style={{ maxWidth: 210 }}
+                          value={ledgerPillarFilter}
+                          onChange={(e) => {
+                            setLedgerPillarFilter(e.target.value);
+                            setLedgerPage(0);
+                          }}
+                        >
+                          <option value="">Tất cả nhóm Pillar</option>
+                          {activeProject.pillars.map((pl) => (
+                            <option key={pl.key} value={pl.key}>
+                              {pl.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {ledgerLoading ? (
+                      <div className="pillar-empty">
+                        <Loader2 size={24} className="spin" />
+                        <strong>Đang tải danh sách ảnh đã lưu…</strong>
+                      </div>
+                    ) : ledgerItems.length === 0 ? (
+                      <div className="pillar-empty">
+                        <strong>Chưa có ảnh nào được lưu qua ứng dụng này</strong>
+                        <p>
+                          {pendingReviewTotal > 0
+                            ? `Hiện có ${pendingReviewTotal.toLocaleString('vi-VN')} ảnh đang chờ kiểm tra trước khi lưu vào Drive.`
+                            : 'Khi bạn hoàn tất kiểm tra và bấm lưu vào thư mục Pillar, lịch sử chi tiết sẽ hiển thị tại đây.'}
+                        </p>
+                        {pendingReviewTotal > 0 ? (
+                          <button
+                            type="button"
+                            className="btn-primary btn-sm"
+                            style={{ marginTop: 8 }}
+                            onClick={() => setActiveTab('review')}
+                          >
+                            Sang mục Kiểm tra ảnh
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="ledger-table-wrap">
+                          <table className="ledger-table">
+                            <thead>
+                              <tr>
+                                <th>Tên ảnh</th>
+                                <th>Đợt chụp</th>
+                                <th>Định dạng</th>
+                                <th>Nhóm Pillar</th>
+                                <th>Mức chắc chắn</th>
+                                <th>Lý do AI xếp</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {ledgerItems.map((it) => (
                                 <tr key={it.id}>
                                   <td>
                                     <strong>{it.dest_name || it.filename}</strong>
-                                    <div style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
-                                      {formatBytes(it.size_bytes)}
-                                    </div>
                                   </td>
                                   <td>{it.shoot_name}</td>
                                   <td>
                                     <span className="pillar-badge pillar-badge--slate">
-                                      {it.source_type.toUpperCase()}
+                                      {it.source_type === 'raw' ? 'Xuất từ RAW' : 'JPG sẵn'}
                                     </span>
                                   </td>
                                   <td>
-                                    <span
-                                      className="pillar-badge"
-                                      style={{
-                                        color: '#fff',
-                                        background: p?.color || '#2556d8',
-                                      }}
+                                    <select
+                                      className="ledger-select"
+                                      aria-label={`Đổi nhóm Pillar cho ${it.dest_name || it.filename}`}
+                                      value={it.pillar_key}
+                                      onChange={(e) => void handleOverrideItem(it, e.target.value)}
                                     >
-                                      {p?.folder_name || it.pillar_key}
-                                    </span>
+                                      {activeProject.pillars.map((pl) => (
+                                        <option key={pl.key} value={pl.key}>
+                                          {pl.name}
+                                        </option>
+                                      ))}
+                                    </select>
                                   </td>
-                                  <td style={{ fontVariantNumeric: 'tabular-nums' }}>
-                                    {Math.round(it.confidence * 100)}%
-                                    {it.reviewed_by_human ? ' (đã duyệt tay)' : ''}
+                                  <td>{Math.round(it.confidence * 100)}%</td>
+                                  <td>
+                                    {it.reason}
+                                    {it.reviewed_by_human ? ' (đã chỉnh tay)' : ''}
                                   </td>
-                                  <td style={{ color: 'var(--muted)' }}>{it.reason}</td>
                                 </tr>
-                              );
-                            })
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {ledgerTotalPages > 1 ? (
+                          <div className="light-pagination">
+                            <span>
+                              Hiển thị {ledgerPage * LEDGER_PAGE_SIZE + 1}–
+                              {Math.min((ledgerPage + 1) * LEDGER_PAGE_SIZE, ledgerTotal)} trên tổng{' '}
+                              {ledgerTotal.toLocaleString('vi-VN')} ảnh
+                            </span>
+                            <div style={{ display: 'flex', gap: 8 }}>
+                              <button
+                                type="button"
+                                className="btn-outline btn-sm"
+                                disabled={ledgerPage === 0}
+                                onClick={() => setLedgerPage((p) => Math.max(0, p - 1))}
+                              >
+                                <ChevronLeft size={14} /> Trang trước
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-outline btn-sm"
+                                disabled={ledgerPage + 1 >= ledgerTotalPages}
+                                onClick={() => setLedgerPage((p) => Math.min(ledgerTotalPages - 1, p + 1))}
+                              >
+                                Trang sau <ChevronRight size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                  </section>
                 ) : null}
 
-                {/* Tab 4: Settings & Learned Feedback Rules */}
+                {/* ==================== TAB 4: THIẾT LẬP DỰ ÁN ==================== */}
                 {activeTab === 'settings' ? (
                   <ProjectSettingsPanel
-                    project={selectedProject}
+                    key={activeProject.id}
+                    project={activeProject}
                     presets={presets}
-                    feedbackRules={feedbackRules}
+                    rules={rules}
                     api={api}
                     onSaved={(updated) => {
                       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-                      selectProjectBySlug(updated);
-                      setBanner({ kind: 'ok', text: `Đã lưu cấu hình dự án ${updated.name} (/${updated.slug}).` });
+                      syncUrlToProject(updated);
+                      setBanner({ tone: 'info', text: `Đã lưu thiết lập cho dự án "${updated.name}".` });
                     }}
-                    onRulesChanged={() => void loadProjectData(selectedProject.id, false)}
-                    onDeleted={async () => {
-                      await api.deleteProject(selectedProject.id);
-                      const next = projects.filter((p) => p.id !== selectedProject.id);
-                      setProjects(next);
-                      if (next[0]) selectProjectBySlug(next[0]);
-                      else setSelectedSlug('');
-                      setBanner({ kind: 'info', text: `Đã xóa dự án ${selectedProject.name} khỏi danh sách theo dõi.` });
-                    }}
+                    onError={(msg) => setBanner({ tone: 'error', text: msg })}
+                    onRequestConfirm={setConfirmState}
+                    onRequestDelete={confirmDeleteProject}
+                    onRulesChanged={setRules}
                   />
                 ) : null}
               </>
             )}
-          </section>
-        </main>
+          </main>
+        </div>
       )}
 
-      {/* Modal 1: Pick Project from Google Drive -> Slug */}
+      {/* ==================== DIALOGS ==================== */}
+
       <AddProjectDialog
-        open={addOpen}
+        open={showAddProject}
+        onClose={() => setShowAddProject(false)}
         presets={presets}
         api={api}
-        driveEmail={driveStatus?.email || ''}
-        onClose={() => setAddOpen(false)}
         onCreated={(proj) => {
           setProjects((prev) => [...prev.filter((x) => x.id !== proj.id), proj]);
-          selectProjectBySlug(proj);
-          setAddOpen(false);
-          setBanner({ kind: 'ok', text: `Đã kết nối dự án ${proj.name} tại /pillar-sorter/${proj.slug}.` });
+          selectProject(proj);
+          setShowAddProject(false);
+          setBanner({ tone: 'info', text: `Đã thêm dự án "${proj.name}" vào danh sách.` });
         }}
       />
 
-      {/* Modal 1b: Google Drive Connection & Account Switcher */}
       <DriveConnectDialog
-        open={driveOpen}
-        status={driveStatus}
-        isUsingBrowserOAuth={Boolean(browserDriveToken)}
-        onClose={() => setDriveOpen(false)}
-        onRefreshCloud={async () => {
-          const st = await api.reconnectDrive();
-          setDriveStatus(st);
-          setBanner({ kind: 'ok', text: `Đã làm mới kết nối Cloud Drive (${st.email}).` });
-        }}
-        onConnectPersonal={async () => {
-          await handleConnectBrowserGoogleDrive();
-          setDriveOpen(false);
-        }}
-        onUseStudioCloud={async () => {
-          setBrowserDriveToken('');
-          const cloudApi = new PillarApiClient(apiBase, pin);
-          const st = await cloudApi.driveStatus();
-          setDriveStatus(st);
-          setBanner({ kind: 'info', text: `Đã chuyển về Studio Cloud Drive (${st.email}).` });
-          setDriveOpen(false);
-        }}
-      />
-
-      {/* Modal 2: Backend Server & Gemini Key Settings */}
-      <ServerConfigDialog
-        open={serverOpen}
-        currentUrl={apiBase}
-        geminiConfigured={Boolean(health?.gemini_configured)}
-        geminiModel={health?.gemini_model || 'gemini-2.5-flash'}
-        canConfigureGemini={Boolean(health?.ok && !pinLocked)}
+        open={showDriveModal}
+        onClose={() => setShowDriveModal(false)}
         api={api}
-        onClose={() => setServerOpen(false)}
-        onSave={(nextUrl) => {
-          const clean = saveApiBase(nextUrl);
-          setApiBase(clean);
-          setServerOpen(false);
-        }}
-        onGeminiSaved={() => {
-          void loadBootstrap();
-          setBanner({ kind: 'ok', text: 'Đã lưu Gemini API Key trên máy chủ — AI Vision phân loại đã sẵn sàng.' });
-        }}
+        driveStatus={driveStatus}
+        hasBrowserToken={!!browserDriveToken}
+        onConnectedToken={(tok) => setBrowserDriveToken(tok)}
+        onStatusUpdated={(st) => setDriveStatus(st)}
       />
 
-      {/* Modal 3: Lightbox */}
-      <LightboxDialog item={lightbox} onClose={() => setLightbox(null)} />
+      <SystemSettingsDialog
+        open={showSystemModal}
+        onClose={() => setShowSystemModal(false)}
+        api={api}
+        apiBase={apiBase}
+        health={health}
+        onSavedApiBase={(url) => {
+          saveApiBase(url);
+          setApiBase(url);
+          setShowSystemModal(false);
+        }}
+        onGeminiSaved={async () => {
+          await loadCore();
+          setShowSystemModal(false);
+          setBanner({ tone: 'info', text: 'Đã kích hoạt AI phân loại ảnh (Gemini) thành công.' });
+        }}
+        onLockPin={handleLockPin}
+      />
+
+      <ConfirmDialog
+        state={confirmState}
+        onClose={() => setConfirmState(null)}
+      />
+
+      <DarkroomLightboxDialog
+        open={lightboxItemIndex !== null || lightboxSheet !== null}
+        items={reviewItems}
+        itemIndex={lightboxItemIndex}
+        sheet={lightboxSheet}
+        pillars={activeProject?.pillars || []}
+        api={api}
+        onChangeIndex={(next) => setLightboxItemIndex(next)}
+        onOverride={handleOverrideItem}
+        onClose={() => {
+          setLightboxItemIndex(null);
+          setLightboxSheet(null);
+        }}
+      />
     </div>
   );
 }
 
+/* ==================== Project Settings Panel ==================== */
+
 function ProjectSettingsPanel({
   project,
   presets,
-  feedbackRules,
+  rules,
   api,
   onSaved,
+  onError,
+  onRequestConfirm,
+  onRequestDelete,
   onRulesChanged,
-  onDeleted,
 }: {
   project: PillarProject;
   presets: PillarPreset[];
-  feedbackRules: FeedbackRule[];
+  rules: FeedbackRule[];
   api: PillarApiClient;
   onSaved: (p: PillarProject) => void;
-  onRulesChanged: () => void;
-  onDeleted: () => Promise<void>;
+  onError: (msg: string) => void;
+  onRequestConfirm: (state: ConfirmState) => void;
+  onRequestDelete: () => void;
+  onRulesChanged: (r: FeedbackRule[]) => void;
 }) {
+  const [slug, setSlug] = useState(project.slug);
   const [presetId, setPresetId] = useState(project.preset_id);
-  const [slug, setSlug] = useState(project.slug || '');
   const [pillars, setPillars] = useState<PillarDef[]>(project.pillars);
   const [pillarRootRef, setPillarRootRef] = useState(project.pillar_root_ref);
   const [autoCommit, setAutoCommit] = useState(project.auto_commit);
   const [alsoAnhGoc, setAlsoAnhGoc] = useState(project.also_save_anh_goc);
   const [watchEnabled, setWatchEnabled] = useState(project.watch_enabled);
-  const [threshold, setThreshold] = useState(String(project.confidence_threshold));
+  const [thresholdPct, setThresholdPct] = useState(String(Math.round(project.confidence_threshold * 100)));
   const [saving, setSaving] = useState(false);
 
   const [newRule, setNewRule] = useState('');
   const [addingRule, setAddingRule] = useState(false);
 
-  useEffect(() => {
-    setPresetId(project.preset_id);
-    setSlug(project.slug || '');
-    setPillars(project.pillars);
-    setPillarRootRef(project.pillar_root_ref);
-    setAutoCommit(project.auto_commit);
-    setAlsoAnhGoc(project.also_save_anh_goc);
-    setWatchEnabled(project.watch_enabled);
-    setThreshold(String(project.confidence_threshold));
-  }, [project]);
-
-  function applyPreset(id: string) {
-    setPresetId(id);
+  const applyPreset = (id: string) => {
     const found = presets.find((p) => p.id === id);
-    if (found) setPillars(found.pillars.map((x) => ({ ...x })));
-  }
+    if (!found || id === presetId) return;
+    onRequestConfirm({
+      title: `Đổi sang mẫu "${found.label}"?`,
+      description:
+        'Các tên nhóm Pillar và hướng dẫn nhận diện AI bạn đang chỉnh sửa trong dự án này sẽ được thay bằng mẫu mới. Nhớ bấm "Lưu thay đổi" để áp dụng.',
+      confirmLabel: 'Áp dụng mẫu mới',
+      tone: 'primary',
+      onConfirm: () => {
+        setPresetId(id);
+        setPillars(found.pillars.map((x) => ({ ...x })));
+      },
+    });
+  };
 
-  async function handleSave(e: React.FormEvent) {
+  const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
-      const { project: updated } = await api.updateProject(project.id, {
+      const pctNum = Number(thresholdPct);
+      const clampedPct = Number.isFinite(pctNum) ? Math.min(99, Math.max(50, Math.round(pctNum))) : 85;
+      setThresholdPct(String(clampedPct));
+      const res = await api.updateProject(project.id, {
         slug: slugifyProjectName(slug || project.name),
         preset_id: presetId,
         pillars,
@@ -1321,306 +2146,296 @@ function ProjectSettingsPanel({
         auto_commit: autoCommit,
         also_save_anh_goc: alsoAnhGoc,
         watch_enabled: watchEnabled,
-        confidence_threshold: Math.max(0.5, Math.min(0.99, Number(threshold) || 0.85)),
+        confidence_threshold: clampedPct / 100,
       });
-      onSaved(updated);
+      onSaved(res.project);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Không lưu được thiết lập dự án.');
     } finally {
       setSaving(false);
     }
-  }
+  };
 
-  async function handleAddRule(e: React.FormEvent) {
+  const handleAddRule = async (e: FormEvent) => {
     e.preventDefault();
     if (!newRule.trim()) return;
     setAddingRule(true);
     try {
-      await api.addFeedbackRule(project.id, newRule.trim());
+      const res = await api.addFeedbackRule(project.id, newRule.trim());
+      onRulesChanged([res.rule, ...rules]);
       setNewRule('');
-      onRulesChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Không thêm được quy tắc hướng dẫn AI.');
     } finally {
       setAddingRule(false);
     }
-  }
+  };
+
+  const handleDeleteRule = async (ruleId: number) => {
+    try {
+      await api.deleteFeedbackRule(ruleId);
+      onRulesChanged(rules.filter((x) => x.id !== ruleId));
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Không xóa được quy tắc này.');
+    }
+  };
 
   return (
-    <div style={{ display: 'grid', gap: 18 }}>
-      <form className="pillar-card pillar-form" onSubmit={handleSave} aria-labelledby="cfg-heading">
-        <div className="pillar-card__head">
-          <h2 id="cfg-heading">Cấu hình Pillar &amp; Tự động hóa</h2>
-          <button type="submit" className="btn-primary" disabled={saving}>
-            <Check size={15} /> {saving ? 'Đang lưu...' : 'Lưu thay đổi'}
-          </button>
+    <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <form className="pillar-card pillar-form-section" onSubmit={handleSave}>
+        <div className="pillar-card__head" style={{ marginBottom: 0 }}>
+          <div>
+            <h2>Thiết lập phân loại cho {project.name}</h2>
+            <p className="pillar-card__sub">Điều chỉnh nhóm Pillar, hướng dẫn nhận diện cho AI và cách tự động hóa.</p>
+          </div>
         </div>
 
-        <fieldset className="pillar-fieldset">
-          <legend>Bộ quy tắc Pillar (Preset)</legend>
-          <div className="pillar-radio-list">
+        {/* Section 1: Preset */}
+        <div className="pillar-fieldset">
+          <h3 className="pillar-fieldset__title">Mẫu chia Pillar</h3>
+          <div className="preset-cards">
             {presets.map((pr) => (
-              <label className="pillar-radio-option" key={pr.id}>
-                <input
-                  type="radio"
-                  name="settings_preset"
-                  value={pr.id}
-                  checked={presetId === pr.id}
-                  onChange={() => applyPreset(pr.id)}
-                />
-                <span>
-                  <strong style={{ display: 'block', fontSize: '0.88rem' }}>{pr.label}</strong>
-                  <small style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>{pr.description}</small>
+              <label className={`preset-card ${presetId === pr.id ? 'is-selected' : ''}`} key={pr.id}>
+                <span className="preset-card__top">
+                  <input
+                    type="radio"
+                    name="proj-preset"
+                    checked={presetId === pr.id}
+                    onChange={() => applyPreset(pr.id)}
+                  />
+                  <strong>{pr.label}</strong>
                 </span>
+                <p>{pr.description}</p>
               </label>
             ))}
           </div>
-        </fieldset>
+        </div>
 
-        <fieldset className="pillar-fieldset">
-          <legend>Chi tiết từng Pillar (tên folder &amp; hướng dẫn AI)</legend>
+        {/* Section 2: Pillar details */}
+        <div className="pillar-fieldset">
+          <h3 className="pillar-fieldset__title">Chi tiết từng nhóm Pillar</h3>
           {pillars.map((pl, idx) => (
             <div className="pillar-def-editor" key={pl.key}>
-              <div className="pillar-def-editor__grid">
+              <div className="pillar-grid-2">
                 <div className="pillar-field">
                   <label htmlFor={`pl-name-${pl.key}`}>Tên hiển thị</label>
                   <input
                     id={`pl-name-${pl.key}`}
                     type="text"
-                    required
                     value={pl.name}
-                    onChange={(e) =>
-                      setPillars((prev) => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))
-                    }
+                    onChange={(e) => {
+                      const next = [...pillars];
+                      next[idx] = { ...pl, name: e.target.value };
+                      setPillars(next);
+                    }}
                   />
                 </div>
                 <div className="pillar-field">
-                  <label htmlFor={`pl-dir-${pl.key}`}>Tên thư mục đích</label>
+                  <label htmlFor={`pl-folder-${pl.key}`}>Tên thư mục trên Google Drive</label>
                   <input
-                    id={`pl-dir-${pl.key}`}
+                    id={`pl-folder-${pl.key}`}
                     type="text"
-                    required
                     value={pl.folder_name}
-                    onChange={(e) =>
-                      setPillars((prev) =>
-                        prev.map((x, i) => (i === idx ? { ...x, folder_name: e.target.value } : x)),
-                      )
-                    }
+                    onChange={(e) => {
+                      const next = [...pillars];
+                      next[idx] = { ...pl, folder_name: e.target.value };
+                      setPillars(next);
+                    }}
                   />
                 </div>
               </div>
               <div className="pillar-field">
-                <label htmlFor={`pl-rules-${pl.key}`}>Quy tắc nhận diện cho AI</label>
+                <label htmlFor={`pl-rules-${pl.key}`}>Hướng dẫn nhận diện cho AI</label>
                 <textarea
                   id={`pl-rules-${pl.key}`}
                   value={pl.rules}
-                  onChange={(e) =>
-                    setPillars((prev) => prev.map((x, i) => (i === idx ? { ...x, rules: e.target.value } : x)))
-                  }
+                  onChange={(e) => {
+                    const next = [...pillars];
+                    next[idx] = { ...pl, rules: e.target.value };
+                    setPillars(next);
+                  }}
                 />
               </div>
             </div>
           ))}
-        </fieldset>
+        </div>
 
-        <fieldset className="pillar-fieldset">
-          <legend>Slug đường dẫn &amp; Hành vi tự động trên Cloud</legend>
-          <div className="pillar-field">
-            <label htmlFor="cfg-slug">Đường dẫn riêng (Slug)</label>
-            <div className="slug-input-group">
-              <span className="slug-input-group__prefix">/pillar-sorter/</span>
-              <input
-                id="cfg-slug"
-                type="text"
-                autoCorrect="off"
-                spellCheck={false}
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-              />
-            </div>
-          </div>
-          <div className="pillar-field">
-            <label htmlFor="cfg-pillar-root">Google Drive Folder ID (hoặc path) của thư mục Pillar</label>
+        {/* Section 3: Automation */}
+        <div className="pillar-fieldset">
+          <h3 className="pillar-fieldset__title">Tự động hóa</h3>
+
+          <div className="pillar-field" style={{ maxWidth: 320 }}>
+            <label htmlFor="set-thresh">Mức chắc chắn tối thiểu để AI tự xếp (%)</label>
             <input
-              id="cfg-pillar-root"
-              type="text"
-              value={pillarRootRef}
-              onChange={(e) => setPillarRootRef(e.target.value)}
-              autoCorrect="off"
-              spellCheck={false}
+              id="set-thresh"
+              type="number"
+              min={50}
+              max={99}
+              step={1}
+              value={thresholdPct}
+              onChange={(e) => setThresholdPct(e.target.value)}
             />
-          </div>
-          <div className="pillar-field">
-            <label htmlFor="cfg-threshold">Ngưỡng tin cậy tự động (0.50 – 0.99)</label>
-            <input
-              id="cfg-threshold"
-              type="text"
-              inputMode="decimal"
-              value={threshold}
-              onChange={(e) => setThreshold(e.target.value)}
-              aria-describedby="cfg-threshold-hint"
-            />
-            <span id="cfg-threshold-hint" className="pillar-field__hint">
-              Ảnh có điểm tin cậy thấp hơn ngưỡng này sẽ được gắn cờ giáp ranh để bạn duyệt nhanh.
+            <span className="pillar-field__hint">
+              Ảnh có mức chắc chắn dưới {thresholdPct || 85}% sẽ được giữ lại ở mục “Kiểm tra ảnh” để bạn xem lại.
             </span>
           </div>
 
-          <div className="pillar-check-row">
-            <input
-              id="cfg-auto-commit"
-              type="checkbox"
-              checked={autoCommit}
-              onChange={(e) => setAutoCommit(e.target.checked)}
-            />
-            <label htmlFor="cfg-auto-commit">
-              Tự động copy thẳng vào Pillar không cần dừng duyệt giáp ranh (Auto-commit)
-            </label>
-          </div>
-          <div className="pillar-check-row">
-            <input
-              id="cfg-anh-goc"
-              type="checkbox"
-              checked={alsoAnhGoc}
-              onChange={(e) => setAlsoAnhGoc(e.target.checked)}
-            />
-            <label htmlFor="cfg-anh-goc">
-              Khi xuất JPG từ RAW-only, lưu thêm 1 bản song song vào &lt;đợt chụp&gt;/Ảnh gốc
-            </label>
-          </div>
-          <div className="pillar-check-row">
-            <input
-              id="cfg-watch"
-              type="checkbox"
-              checked={watchEnabled}
-              onChange={(e) => setWatchEnabled(e.target.checked)}
-            />
-            <label htmlFor="cfg-watch">Tự động theo dõi và xử lý mỗi khi có folder chụp mới</label>
-          </div>
-        </fieldset>
+          <label className="pillar-checkbox-row">
+            <input type="checkbox" checked={autoCommit} onChange={(e) => setAutoCommit(e.target.checked)} />
+            <span>Tự động lưu thẳng vào thư mục Pillar khi AI chắc chắn (bỏ qua bước kiểm tra)</span>
+          </label>
+          <label className="pillar-checkbox-row">
+            <input type="checkbox" checked={alsoAnhGoc} onChange={(e) => setAlsoAnhGoc(e.target.checked)} />
+            <span>Khi xuất ảnh từ file RAW chưa có JPG, lưu thêm 1 bản song song vào thư mục “Ảnh gốc” của đợt chụp</span>
+          </label>
+          <label className="pillar-checkbox-row">
+            <input type="checkbox" checked={watchEnabled} onChange={(e) => setWatchEnabled(e.target.checked)} />
+            <span>Tự động phân loại khi có đợt chụp mới trên Google Drive (chỉ chạy khi đã bật AI)</span>
+          </label>
+        </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <button type="button" className="btn-danger-outline" onClick={() => void onDeleted()}>
-            <Trash2 size={15} /> Gỡ dự án khỏi app (không xóa file gốc)
+        {/* Section 4: Collapsible Technical Details */}
+        <details className="tech-disclosure">
+          <summary>
+            <span>Cài đặt kỹ thuật (dành cho quản trị)</span>
+            <ChevronDown size={16} aria-hidden="true" />
+          </summary>
+          <div className="tech-disclosure__body">
+            <div className="pillar-grid-2">
+              <div className="pillar-field">
+                <label htmlFor="set-slug">Đường dẫn ngắn của dự án (Slug)</label>
+                <input
+                  id="set-slug"
+                  type="text"
+                  value={slug}
+                  onChange={(e) => setSlug(e.target.value)}
+                  placeholder="ten-du-an"
+                />
+                <span className="pillar-field__hint">
+                  Địa chỉ truy cập: /pillar-sorter/{slugifyProjectName(slug || project.name)}
+                </span>
+              </div>
+              <div className="pillar-field">
+                <label htmlFor="set-pillar-root">Mã thư mục Pillar trên Google Drive</label>
+                <input
+                  id="set-pillar-root"
+                  type="text"
+                  value={pillarRootRef}
+                  onChange={(e) => setPillarRootRef(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div className="form-footer-bar">
+          <button type="button" className="btn-danger-outline" onClick={onRequestDelete}>
+            <Trash2 size={15} /> Gỡ dự án khỏi danh sách
           </button>
           <button type="submit" className="btn-primary" disabled={saving}>
-            <Check size={15} /> Lưu thay đổi
+            {saving ? <Loader2 size={15} className="spin" /> : <Check size={15} />}
+            <span>Lưu thay đổi</span>
           </button>
         </div>
       </form>
 
-      {/* Learned rules from Art Director */}
-      <form className="pillar-card pillar-form" onSubmit={handleAddRule} aria-labelledby="fb-heading">
-        <h2 id="fb-heading" style={{ margin: 0, fontSize: '1rem' }}>
-          Quy tắc đã học riêng cho {project.name} ({feedbackRules.length})
-        </h2>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      {/* Section 5: Learned Feedback Rules */}
+      <section className="pillar-card">
+        <div className="pillar-card__head">
+          <div>
+            <h2>Ghi chú hướng dẫn thêm cho AI ({rules.length})</h2>
+            <p className="pillar-card__sub">
+              Những lưu ý thẩm mỹ riêng của {project.name} — AI sẽ tự áp dụng cho các đợt chụp về sau.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleAddRule} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <label htmlFor="new-fb-rule" className="sr-only">
-            Thêm quy tắc bổ sung cho AI
+            Thêm quy tắc hướng dẫn AI
           </label>
           <input
             id="new-fb-rule"
             type="text"
+            className="ps-input"
+            style={{ flex: 1, minWidth: 240 }}
+            placeholder="VD: Ảnh đầu bếp thấy mặt đứng quầy luôn xếp vào Không gian…"
             value={newRule}
             onChange={(e) => setNewRule(e.target.value)}
-            placeholder="VD: Ảnh đầu bếp thấy mặt đứng quầy luôn xếp vào Không gian..."
-            style={{
-              flex: '1 1 280px',
-              minHeight: 42,
-              padding: '0 12px',
-              border: '1px solid #c9d3e2',
-              borderRadius: 10,
-            }}
           />
-          <button type="submit" className="btn-soft" disabled={addingRule || !newRule.trim()}>
-            <Sparkles size={15} /> Thêm quy tắc
+          <button type="submit" className="btn-outline" disabled={addingRule || !newRule.trim()}>
+            <Plus size={15} /> Thêm hướng dẫn
           </button>
-        </div>
-        {feedbackRules.length > 0 ? (
-          <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'grid', gap: 8 }}>
-            {feedbackRules.map((r) => (
-              <li
-                key={r.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  padding: '9px 12px',
-                  border: '1px solid var(--line)',
-                  borderRadius: 10,
-                  background: '#fafbfd',
-                  fontSize: '0.84rem',
-                }}
-              >
+        </form>
+
+        {rules.length > 0 ? (
+          <div className="rule-list">
+            {rules.map((r) => (
+              <div className="rule-item" key={r.id}>
                 <span>{r.rule_text}</span>
                 <button
                   type="button"
-                  className="btn-outline"
-                  style={{ minHeight: 32, padding: '0 8px' }}
-                  aria-label="Xóa quy tắc"
-                  onClick={async () => {
-                    await api.deleteFeedbackRule(r.id);
-                    onRulesChanged();
-                  }}
+                  className="btn-icon"
+                  onClick={() => void handleDeleteRule(r.id)}
+                  aria-label="Xóa hướng dẫn này"
+                  title="Xóa hướng dẫn"
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={14} />
                 </button>
-              </li>
+              </div>
             ))}
-          </ul>
+          </div>
         ) : null}
-      </form>
+      </section>
     </div>
   );
 }
 
+/* ==================== Add Project Dialog (Google Drive Picker) ==================== */
+
 function AddProjectDialog({
   open,
+  onClose,
   presets,
   api,
-  driveEmail,
-  onClose,
   onCreated,
 }: {
   open: boolean;
+  onClose: () => void;
   presets: PillarPreset[];
   api: PillarApiClient;
-  driveEmail: string;
-  onClose: () => void;
   onCreated: (proj: PillarProject) => void;
 }) {
-  const dlgRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useLightDismissDialog(dlgRef, open, onClose);
-
   const [step, setStep] = useState<'browse' | 'confirm'>('browse');
   const [browseData, setBrowseData] = useState<DriveBrowseResult | null>(null);
-  const [browseSearch, setBrowseSearch] = useState('');
-  const [browsing, setBrowsing] = useState(false);
-  const [inspecting, setInspecting] = useState(false);
+  const [loadingBrowse, setLoadingBrowse] = useState(false);
+  const [inspectingId, setInspectingId] = useState('');
+  const [searchText, setSearchText] = useState('');
 
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [rootRef, setRootRef] = useState('');
   const [sourceRef, setSourceRef] = useState('');
+  const [sourceName, setSourceName] = useState('');
   const [pillarRootRef, setPillarRootRef] = useState('');
   const [pillarRootRel, setPillarRootRel] = useState('Source/Ảnh Pillar');
   const [presetId, setPresetId] = useState('fnb_2_pillar');
   const [autoCommit, setAutoCommit] = useState(false);
   const [alsoAnhGoc, setAlsoAnhGoc] = useState(false);
-  const [errors, setErrors] = useState<{ name?: string; sourceRef?: string; form?: string }>({});
+  const [err, setErr] = useState('');
   const [submitting, setSubmitting] = useState(false);
-
-  const nameRef = useRef<HTMLInputElement>(null);
-  const srcRef = useRef<HTMLInputElement>(null);
 
   const loadFolder = useCallback(
     async (folderId = '') => {
-      setBrowsing(true);
-      setErrors({});
+      setLoadingBrowse(true);
+      setErr('');
       try {
         const res = await api.browseDrive(folderId);
         setBrowseData(res);
-      } catch (err) {
-        setErrors({ form: err instanceof Error ? err.message : 'Không tải được thư mục Google Drive.' });
+      } catch (ex) {
+        setErr(ex instanceof Error ? ex.message : 'Không đọc được danh sách thư mục trên Google Drive.');
       } finally {
-        setBrowsing(false);
+        setLoadingBrowse(false);
       }
     },
     [api],
@@ -1629,577 +2444,787 @@ function AddProjectDialog({
   useEffect(() => {
     if (open) {
       setStep('browse');
-      setBrowseSearch('');
-      setErrors({});
+      setSearchText('');
+      setErr('');
       void loadFolder('');
     }
   }, [open, loadFolder]);
 
-  async function handlePickDriveFolder(folderId: string) {
-    setInspecting(true);
-    setErrors({});
+  const handlePickProjectFolder = async (folderId: string) => {
+    setInspectingId(folderId);
+    setErr('');
     try {
-      const info = await api.inspectDriveProject(folderId);
+      const info: DriveProjectInspect = await api.inspectDriveProject(folderId);
       setName(info.name);
       setSlug(info.suggested_slug || slugifyProjectName(info.name));
       setRootRef(info.root_ref);
       setSourceRef(info.source_ref);
+      setSourceName(info.source_name || 'Source');
       setPillarRootRef(info.pillar_root_ref);
-      setPillarRootRel(info.pillar_root_rel);
-      setPresetId(info.suggested_preset);
+      setPillarRootRel(info.pillar_root_rel || 'Source/Ảnh Pillar');
+      setPresetId(info.suggested_preset || 'fnb_2_pillar');
       setStep('confirm');
-    } catch (err) {
-      setErrors({ form: err instanceof Error ? err.message : 'Không đọc được cấu trúc dự án này.' });
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : 'Không đọc được cấu trúc thư mục dự án này.');
     } finally {
-      setInspecting(false);
+      setInspectingId('');
     }
-  }
+  };
 
-  async function handleSubmit(e: React.FormEvent) {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const nextErr: { name?: string; sourceRef?: string } = {};
-    if (!name.trim()) nextErr.name = 'Vui lòng nhập tên dự án.';
-    if (!sourceRef.trim()) nextErr.sourceRef = 'Vui lòng chọn thư mục Source trên Google Drive.';
-    if (nextErr.name || nextErr.sourceRef) {
-      setErrors(nextErr);
-      if (nextErr.name) nameRef.current?.focus();
-      else srcRef.current?.focus();
+    if (!name.trim() || !sourceRef.trim()) {
+      setErr('Vui lòng nhập tên dự án và chọn thư mục chứa ảnh gốc.');
       return;
     }
-
     setSubmitting(true);
-    setErrors({});
+    setErr('');
     try {
-      const preset = presets.find((p) => p.id === presetId);
-      const { project } = await api.createProject({
+      const chosen = presets.find((p) => p.id === presetId) || presets[0];
+      const res = await api.createProject({
         name: name.trim(),
         slug: slugifyProjectName(slug || name),
-        root_ref: rootRef.trim() || undefined,
+        root_ref: rootRef.trim(),
         source_ref: sourceRef.trim(),
-        pillar_root_ref: pillarRootRef.trim() || undefined,
+        pillar_root_ref: pillarRootRef.trim(),
         pillar_root_rel: pillarRootRel.trim() || 'Source/Ảnh Pillar',
-        preset_id: presetId,
-        default_pillar_key: preset?.default_pillar_key || 'space',
+        preset_id: chosen?.id || presetId,
+        pillars: chosen?.pillars,
+        default_pillar_key: chosen?.default_pillar_key || 'space',
         auto_commit: autoCommit,
         also_save_anh_goc: alsoAnhGoc,
         watch_enabled: true,
         confidence_threshold: 0.85,
       });
-      onCreated(project);
-    } catch (err) {
-      setErrors({ form: err instanceof Error ? err.message : 'Tạo dự án thất bại.' });
+      onCreated(res.project);
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : 'Không thể thêm dự án.');
     } finally {
       setSubmitting(false);
     }
-  }
+  };
 
-  const visibleFolders = useMemo(() => {
-    const q = browseSearch.trim().toLowerCase();
-    const list = browseData?.folders || [];
-    if (!q) return list;
-    return list.filter((f) => f.name.toLowerCase().includes(q));
-  }, [browseData, browseSearch]);
+  const filteredFolders = useMemo(() => {
+    const folders = browseData?.folders || [];
+    const q = searchText.trim().toLowerCase();
+    return q ? folders.filter((f) => f.name.toLowerCase().includes(q)) : folders;
+  }, [browseData, searchText]);
 
   return (
-    <dialog
-      ref={dlgRef}
-      className="pillar-dialog"
-      aria-labelledby={titleId}
-      {...({ closedby: 'any' } as Record<string, string>)}
-    >
+    <ModalDialog open={open} onClose={onClose} className="pillar-dialog" labelledBy="add-proj-title">
       <div className="pillar-dialog__head">
-        <div>
-          <h1 id={titleId}>
-            {step === 'browse' ? 'Chọn Project từ Google Drive' : 'Xác nhận Slug & Pillar'}
-          </h1>
-          {driveEmail ? (
-            <div style={{ fontSize: '0.76rem', color: 'var(--muted)', marginTop: 2 }}>
-              Đang duyệt: {driveEmail} · {browseData?.folder_name || 'Projects'}
-            </div>
-          ) : null}
-        </div>
-        <button type="button" className="btn-outline" style={{ minHeight: 34, padding: '0 8px' }} onClick={onClose} aria-label="Đóng">
-          <X size={16} />
+        <h2 id="add-proj-title">
+          {step === 'browse' ? 'Thêm dự án từ Google Drive' : 'Xác nhận thông tin dự án'}
+        </h2>
+        <button type="button" className="pillar-dialog__close" onClick={onClose} aria-label="Đóng">
+          <X size={18} />
         </button>
       </div>
 
+      {err ? (
+        <div className="notice-banner notice-banner--error" style={{ marginBottom: 14 }} role="alert">
+          <span>{err}</span>
+        </div>
+      ) : null}
+
       {step === 'browse' ? (
-        <div className="pillar-dialog__body">
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div>
+          <div className="drive-picker-bar">
             {browseData?.parent_ref ? (
               <button
                 type="button"
-                className="btn-outline"
-                style={{ minHeight: 38, padding: '0 10px' }}
+                className="btn-outline btn-sm"
                 onClick={() => void loadFolder(browseData.parent_ref)}
+                disabled={loadingBrowse}
               >
-                <ArrowLeft size={14} /> Lên 1 cấp
+                <ArrowLeft size={14} /> Quay lại thư mục trước
               </button>
             ) : null}
+            <span className="pillar-badge pillar-badge--slate">
+              <Folder size={13} /> {browseData?.folder_name || 'Projects'}
+            </span>
+            <label htmlFor="drive-folder-search" className="sr-only">
+              Tìm tên thư mục dự án trên Google Drive
+            </label>
             <input
+              id="drive-folder-search"
               type="search"
-              autoFocus
-              value={browseSearch}
-              onChange={(e) => setBrowseSearch(e.target.value)}
-              placeholder="Tìm tên dự án trong Google Drive..."
-              autoCorrect="off"
-              spellCheck={false}
-              style={{
-                flex: '1 1 220px',
-                minHeight: 40,
-                padding: '0 12px',
-                border: '1px solid #c9d3e2',
-                borderRadius: 10,
-              }}
+              className="ps-input ps-input--sm"
+              style={{ flex: 1, minWidth: 160 }}
+              placeholder="Tìm tên dự án…"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
             />
-            <button type="button" className="btn-outline" onClick={() => setStep('confirm')}>
-              Nhập tay
+            <button
+              type="button"
+              className="btn-outline btn-sm"
+              onClick={() => setStep('confirm')}
+            >
+              Nhập thủ công
             </button>
           </div>
 
-          {errors.form ? (
-            <div className="pillar-field__error" role="alert">
-              {errors.form}
-            </div>
-          ) : null}
-
-          <div className="drive-picker-list" aria-busy={browsing || inspecting}>
-            {browsing ? (
-              <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: '0.84rem' }}>
-                Đang tải danh sách thư mục từ Google Drive...
+          <div className="drive-folder-list">
+            {loadingBrowse ? (
+              <div className="pillar-empty" style={{ padding: 28 }}>
+                <Loader2 size={22} className="spin" />
+                <span>Đang tải thư mục từ Google Drive…</span>
               </div>
-            ) : visibleFolders.length === 0 ? (
-              <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: '0.84rem' }}>
-                Không thấy thư mục con nào phù hợp.
+            ) : filteredFolders.length === 0 ? (
+              <div className="pillar-empty" style={{ padding: 28 }}>
+                <Search size={22} />
+                <span>Không tìm thấy thư mục nào khớp từ khóa.</span>
               </div>
             ) : (
-              visibleFolders.map((f) => (
-                <div className="drive-picker-row" key={f.id}>
+              filteredFolders.map((f) => (
+                <div className="drive-folder-row" key={f.id}>
                   <button
                     type="button"
-                    className="drive-picker-row__name"
+                    className="drive-folder-row__name"
                     onClick={() => void loadFolder(f.id)}
-                    title="Mở thư mục con"
+                    title={`Mở thư mục ${f.name}`}
                   >
-                    <Folder size={16} color="#2556d8" />
+                    <Folder size={16} style={{ flexShrink: 0, color: '#57534e' }} />
                     <span>{f.name}</span>
-                    <ChevronRight size={14} color="#98a2b3" />
                   </button>
-                  <button
-                    type="button"
-                    className="btn-soft"
-                    style={{ minHeight: 34, padding: '0 11px', fontSize: '0.78rem' }}
-                    disabled={inspecting}
-                    onClick={() => void handlePickDriveFolder(f.id)}
-                  >
-                    {inspecting ? 'Đang đọc...' : 'Chọn dự án'}
-                  </button>
+                  <div className="drive-folder-row__actions">
+                    <button
+                      type="button"
+                      className="btn-soft btn-sm"
+                      disabled={inspectingId === f.id}
+                      onClick={() => void handlePickProjectFolder(f.id)}
+                    >
+                      {inspectingId === f.id ? (
+                        <>
+                          <Loader2 size={13} className="spin" /> Đang kiểm tra…
+                        </>
+                      ) : (
+                        'Chọn thư mục này'
+                      )}
+                    </button>
+                  </div>
                 </div>
               ))
             )}
           </div>
-
-          <div className="pillar-dialog__foot">
-            <button type="button" className="btn-outline" onClick={onClose}>
-              Đóng
-            </button>
-          </div>
         </div>
       ) : (
-        <form className="pillar-dialog__body pillar-form" onSubmit={handleSubmit} noValidate>
+        <form onSubmit={handleSubmit} className="pillar-form-section">
           <div className="pillar-field">
-            <label htmlFor="add-proj-name">
-              Tên dự án <span aria-hidden="true">*</span>
-            </label>
+            <label htmlFor="add-name">Tên dự án</label>
             <input
-              ref={nameRef}
-              id="add-proj-name"
-              name="name"
+              id="add-name"
               type="text"
-              required
-              autoFocus
+              placeholder="VD: Mabel Wine Bar"
               value={name}
-              aria-invalid={Boolean(errors.name)}
               onChange={(e) => {
-                const v = e.target.value;
-                setName(v);
-                setSlug(slugifyProjectName(v));
-                if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
+                setName(e.target.value);
+                if (!slug || slug === slugifyProjectName(name)) {
+                  setSlug(slugifyProjectName(e.target.value));
+                }
               }}
-              placeholder="VD: Nanatsu, Tempura Akimitsu..."
             />
-            {errors.name ? (
-              <span className="pillar-field__error" role="alert">
-                {errors.name}
+          </div>
+
+          {sourceName ? (
+            <div className="notice-banner notice-banner--info">
+              <span>
+                Thư mục nguồn: <strong>{sourceName}</strong> · Thư mục đích: <strong>{pillarRootRel}</strong>
               </span>
-            ) : null}
-          </div>
-
-          <div className="pillar-field">
-            <label htmlFor="add-proj-slug">Đường dẫn Slug trên app.hangdoistudio.vn</label>
-            <div className="slug-input-group">
-              <span className="slug-input-group__prefix">/pillar-sorter/</span>
-              <input
-                id="add-proj-slug"
-                name="slug"
-                type="text"
-                autoCorrect="off"
-                spellCheck={false}
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-                placeholder="tempura-akimitsu"
-              />
-            </div>
-          </div>
-
-          <div className="pillar-field">
-            <label htmlFor="add-proj-src">
-              Google Drive Source Folder ID <span aria-hidden="true">*</span>
-            </label>
-            <input
-              ref={srcRef}
-              id="add-proj-src"
-              name="source_ref"
-              type="text"
-              required
-              autoCorrect="off"
-              spellCheck={false}
-              value={sourceRef}
-              aria-invalid={Boolean(errors.sourceRef)}
-              onChange={(e) => setSourceRef(e.target.value)}
-            />
-            <span className="pillar-field__hint">
-              Thư mục Pillar dự kiến: <b>{pillarRootRel}</b>
-            </span>
-          </div>
-
-          <fieldset className="pillar-fieldset">
-            <legend>Chọn bộ Pillar mặc định</legend>
-            <div className="pillar-radio-list">
-              {presets.map((pr) => (
-                <label className="pillar-radio-option" key={pr.id}>
-                  <input
-                    type="radio"
-                    name="add_preset"
-                    value={pr.id}
-                    checked={presetId === pr.id}
-                    onChange={() => setPresetId(pr.id)}
-                  />
-                  <span>
-                    <strong style={{ display: 'block', fontSize: '0.86rem' }}>{pr.label}</strong>
-                    <small style={{ color: 'var(--muted)', fontSize: '0.76rem' }}>{pr.description}</small>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          <div>
-            <div className="pillar-check-row">
-              <input id="add-auto" type="checkbox" checked={autoCommit} onChange={(e) => setAutoCommit(e.target.checked)} />
-              <label htmlFor="add-auto">Chạy Cloud tự động copy vào Pillar (không dừng duyệt ảnh giáp ranh)</label>
-            </div>
-            <div className="pillar-check-row">
-              <input id="add-ag" type="checkbox" checked={alsoAnhGoc} onChange={(e) => setAlsoAnhGoc(e.target.checked)} />
-              <label htmlFor="add-ag">Lưu thêm bản Ảnh gốc khi xuất từ RAW-only</label>
-            </div>
-          </div>
-
-          {errors.form ? (
-            <div className="pillar-field__error" role="alert">
-              {errors.form}
             </div>
           ) : null}
 
-          <div className="pillar-dialog__foot">
+          <div className="pillar-field">
+            <label htmlFor="add-preset">Mẫu chia Pillar</label>
+            <select id="add-preset" value={presetId} onChange={(e) => setPresetId(e.target.value)}>
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label} — {p.description}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <label className="pillar-checkbox-row">
+            <input type="checkbox" checked={autoCommit} onChange={(e) => setAutoCommit(e.target.checked)} />
+            <span>Tự động lưu vào thư mục Pillar khi AI chắc chắn (bỏ qua bước kiểm tra)</span>
+          </label>
+
+          <label className="pillar-checkbox-row">
+            <input type="checkbox" checked={alsoAnhGoc} onChange={(e) => setAlsoAnhGoc(e.target.checked)} />
+            <span>Lưu thêm 1 bản vào thư mục “Ảnh gốc” khi xuất ảnh từ file RAW</span>
+          </label>
+
+          <details className="tech-disclosure" open={!sourceRef}>
+            <summary>
+              <span>Thông tin kỹ thuật (đường dẫn ngắn & mã thư mục Drive)</span>
+              <ChevronDown size={16} aria-hidden="true" />
+            </summary>
+            <div className="tech-disclosure__body">
+              <div className="pillar-field">
+                <label htmlFor="add-slug">Đường dẫn ngắn (Slug)</label>
+                <input
+                  id="add-slug"
+                  type="text"
+                  value={slug}
+                  onChange={(e) => setSlug(e.target.value)}
+                  placeholder="ten-du-an"
+                />
+              </div>
+              <div className="pillar-field">
+                <label htmlFor="add-src">Mã thư mục Source trên Google Drive</label>
+                <input
+                  id="add-src"
+                  type="text"
+                  placeholder="Dán mã thư mục Source trên Google Drive…"
+                  value={sourceRef}
+                  onChange={(e) => setSourceRef(e.target.value)}
+                />
+              </div>
+            </div>
+          </details>
+
+          <div className="pillar-dialog__footer">
             <button type="button" className="btn-outline" onClick={() => setStep('browse')}>
-              <ArrowLeft size={14} /> Chọn lại từ Drive
+              <ArrowLeft size={14} /> Chọn lại thư mục
             </button>
             <button type="submit" className="btn-primary" disabled={submitting}>
-              <FolderPlus size={15} /> {submitting ? 'Đang lưu...' : 'Tạo & Mở dự án'}
+              {submitting ? <Loader2 size={15} className="spin" /> : <Plus size={15} />}
+              <span>Thêm dự án</span>
             </button>
           </div>
         </form>
       )}
-    </dialog>
+    </ModalDialog>
   );
 }
+
+/* ==================== Google Drive Account Dialog ==================== */
 
 function DriveConnectDialog({
   open,
-  status,
-  isUsingBrowserOAuth,
   onClose,
-  onRefreshCloud,
-  onConnectPersonal,
-  onUseStudioCloud,
+  api,
+  driveStatus,
+  hasBrowserToken,
+  onConnectedToken,
+  onStatusUpdated,
 }: {
   open: boolean;
-  status: DriveStatus | null;
-  isUsingBrowserOAuth: boolean;
   onClose: () => void;
-  onRefreshCloud: () => Promise<void>;
-  onConnectPersonal: () => Promise<void>;
-  onUseStudioCloud: () => Promise<void>;
+  api: PillarApiClient;
+  driveStatus: DriveStatus | null;
+  hasBrowserToken: boolean;
+  onConnectedToken: (token: string) => void;
+  onStatusUpdated: (st: DriveStatus) => void;
 }) {
-  const dlgRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useLightDismissDialog(dlgRef, open, onClose);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
 
-  const usedGb = status?.storage_used_bytes ? (status.storage_used_bytes / 1e9).toFixed(1) : '0';
-  const limitGb = status?.storage_limit_bytes ? (status.storage_limit_bytes / 1e9).toFixed(0) : '—';
-
-  async function run(fn: () => Promise<void>) {
+  const handleBrowserOAuth = async () => {
     setBusy(true);
-    setErr('');
+    setMsg(null);
     try {
-      await fn();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Thao tác thất bại.');
+      const tok = await requestAccessToken(WRITE_SCOPE, undefined, 'interactive');
+      onConnectedToken(tok);
+      setMsg({ tone: 'info', text: 'Đã chuyển sang tài khoản Google Drive cá nhân của bạn.' });
+    } catch (err) {
+      setMsg({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không thể đăng nhập tài khoản Google Drive.',
+      });
     } finally {
       setBusy(false);
     }
-  }
+  };
+
+  const handleReconnect = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const st = await api.reconnectDrive();
+      onStatusUpdated(st);
+      setMsg({ tone: 'info', text: `Kết nối ổn định với tài khoản ${st.email}.` });
+    } catch (err) {
+      setMsg({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không kiểm tra được kết nối Google Drive.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const usedText = driveStatus?.storage_used_bytes ? formatBytes(driveStatus.storage_used_bytes) : '—';
+  const limitText = driveStatus?.storage_limit_bytes ? formatBytes(driveStatus.storage_limit_bytes) : '—';
 
   return (
-    <dialog
-      ref={dlgRef}
-      className="pillar-dialog"
-      aria-labelledby={titleId}
-      {...({ closedby: 'any' } as Record<string, string>)}
-    >
+    <ModalDialog open={open} onClose={onClose} className="pillar-dialog pillar-dialog--narrow" labelledBy="drive-title">
       <div className="pillar-dialog__head">
-        <h1 id={titleId}>Kết nối Google Drive (Cloud)</h1>
-        <button type="button" className="btn-outline" style={{ minHeight: 34, padding: '0 8px' }} onClick={onClose} aria-label="Đóng">
-          <X size={16} />
+        <h2 id="drive-title">Tài khoản Google Drive</h2>
+        <button type="button" className="pillar-dialog__close" onClick={onClose} aria-label="Đóng">
+          <X size={18} />
         </button>
       </div>
-      <div className="pillar-dialog__body">
-        <div className="drive-status-card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <strong>{status?.email || 'Chưa có thông tin tài khoản'}</strong>
-            <span className={status?.connected ? 'pillar-badge pillar-badge--green' : 'pillar-badge pillar-badge--red'}>
-              {status?.connected ? (isUsingBrowserOAuth ? 'OAuth trình duyệt' : 'Cloud VPS 24/7') : 'Mất kết nối'}
-            </span>
-          </div>
-          <div style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
-            Thư mục gốc: <b>{status?.root_folder_name || 'Projects'}</b> · Dung lượng Drive: <b>{usedGb} GB</b> /{' '}
-            {limitGb} GB
-          </div>
-          <div style={{ fontSize: '0.78rem', color: 'var(--muted)', lineHeight: 1.45 }}>
-            Mọi tác vụ xuất RAW, ghép Contact Sheet và copy Pillar chạy hoàn toàn trên <b>Cloud VPS</b> — không cần mở
-            máy cá nhân hay tốn ổ cứng local.
-          </div>
+
+      {msg ? (
+        <div className={`notice-banner notice-banner--${msg.tone}`} style={{ marginBottom: 14 }} role="status">
+          <span>{msg.text}</span>
         </div>
+      ) : null}
 
-        {err ? (
-          <div className="pillar-field__error" role="alert">
-            {err}
-          </div>
-        ) : null}
-
-        <div style={{ display: 'grid', gap: 8 }}>
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={busy}
-            onClick={() => void run(onConnectPersonal)}
-          >
-            <Cloud size={15} /> Tự kết nối / Đổi tài khoản Google Drive (OAuth)
-          </button>
-          {isUsingBrowserOAuth ? (
-            <button type="button" className="btn-soft" disabled={busy} onClick={() => void run(onUseStudioCloud)}>
-              <RefreshCw size={15} /> Quay về Studio Cloud Drive mặc định (24/7)
-            </button>
-          ) : (
-            <button type="button" className="btn-outline" disabled={busy} onClick={() => void run(onRefreshCloud)}>
-              <RefreshCw size={15} /> Kiểm tra &amp; làm mới kết nối Cloud Drive
-            </button>
-          )}
+      <div className="drive-status-card">
+        <div className="drive-status-card__top">
+          <strong>{driveStatus?.email || 'Chưa kết nối tài khoản'}</strong>
+          <span className={`pillar-badge ${driveStatus?.connected ? 'pillar-badge--green' : 'pillar-badge--amber'}`}>
+            {hasBrowserToken ? 'Tài khoản cá nhân' : 'Drive chung của Studio'}
+          </span>
+        </div>
+        <div className="pillar-field__hint">
+          Thư mục dự án gốc: <strong>{driveStatus?.root_folder_name || 'Projects'}</strong>
+          <br />
+          Dung lượng đã dùng: <strong>{usedText}</strong> / {limitText}
+        </div>
+        <div className="pillar-field__hint">
+          Mọi tác vụ xuất ảnh RAW và lưu vào thư mục Pillar đều chạy trực tiếp trên Google Drive, không tốn dung lượng
+          ổ cứng máy tính của bạn.
         </div>
       </div>
-    </dialog>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 16 }}>
+        <button type="button" className="btn-primary" disabled={busy} onClick={() => void handleBrowserOAuth()}>
+          <Cloud size={15} /> Dùng tài khoản Google Drive khác
+        </button>
+
+        {hasBrowserToken ? (
+          <button
+            type="button"
+            className="btn-outline"
+            disabled={busy}
+            onClick={() => {
+              onConnectedToken('');
+              setMsg({ tone: 'info', text: 'Đã quay về Drive chung của Studio.' });
+            }}
+          >
+            Quay lại Drive chung của Studio
+          </button>
+        ) : null}
+
+        <button type="button" className="btn-outline" disabled={busy} onClick={() => void handleReconnect()}>
+          {busy ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />}
+          <span>Kiểm tra lại kết nối</span>
+        </button>
+      </div>
+    </ModalDialog>
   );
 }
 
-function ServerConfigDialog({
+/* ==================== System & AI Settings Dialog ==================== */
+
+function SystemSettingsDialog({
   open,
-  currentUrl,
-  geminiConfigured,
-  geminiModel,
-  canConfigureGemini,
-  api,
   onClose,
-  onSave,
+  api,
+  apiBase,
+  health,
+  onSavedApiBase,
   onGeminiSaved,
+  onLockPin,
 }: {
   open: boolean;
-  currentUrl: string;
-  geminiConfigured: boolean;
-  geminiModel: string;
-  canConfigureGemini: boolean;
-  api: PillarApiClient;
   onClose: () => void;
-  onSave: (url: string) => void;
-  onGeminiSaved: () => void;
+  api: PillarApiClient;
+  apiBase: string;
+  health: ServiceHealth | null;
+  onSavedApiBase: (url: string) => void;
+  onGeminiSaved: () => Promise<void>;
+  onLockPin: () => void;
 }) {
-  const dlgRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useLightDismissDialog(dlgRef, open, onClose);
-  const [url, setUrl] = useState(currentUrl);
-  const [geminiKey, setGeminiKey] = useState('');
-  const [model, setModel] = useState(geminiModel);
-  const [savingKey, setSavingKey] = useState(false);
-  const [keyError, setKeyError] = useState('');
+  const [urlVal, setUrlVal] = useState(apiBase);
+  const [gemKey, setGemKey] = useState('');
+  const [gemModel, setGemModel] = useState(health?.gemini_model || 'gemini-2.5-flash');
+  const [savingGem, setSavingGem] = useState(false);
+  const [msg, setMsg] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
-    setUrl(currentUrl);
-    setModel(geminiModel);
-    setGeminiKey('');
-    setKeyError('');
-  }, [currentUrl, geminiModel, open]);
+    setUrlVal(apiBase);
+    if (health?.gemini_model) setGemModel(health.gemini_model);
+    if (open) setMsg(null);
+  }, [apiBase, health?.gemini_model, open]);
 
-  async function handleSaveGemini(e: React.FormEvent) {
+  const handleSaveGemini = async (e: FormEvent) => {
     e.preventDefault();
-    if (!geminiKey.trim()) return;
-    setSavingKey(true);
-    setKeyError('');
-    try {
-      await api.setGeminiKey(geminiKey.trim(), model.trim() || undefined);
-      setGeminiKey('');
-      onGeminiSaved();
-      onClose();
-    } catch (err) {
-      setKeyError(err instanceof Error ? err.message : 'Không lưu được Gemini API key.');
-    } finally {
-      setSavingKey(false);
+    if (gemKey.trim().length < 10) {
+      setMsg({ tone: 'error', text: 'Vui lòng dán đầy đủ mã khóa Gemini API.' });
+      return;
     }
-  }
+    setSavingGem(true);
+    setMsg(null);
+    try {
+      await api.setGeminiKey(gemKey.trim(), gemModel.trim() || undefined);
+      setGemKey('');
+      await onGeminiSaved();
+    } catch (err) {
+      setMsg({
+        tone: 'error',
+        text: err instanceof Error ? err.message : 'Không lưu được mã khóa AI.',
+      });
+    } finally {
+      setSavingGem(false);
+    }
+  };
 
   return (
-    <dialog
-      ref={dlgRef}
-      className="pillar-dialog"
-      aria-labelledby={titleId}
-      {...({ closedby: 'any' } as Record<string, string>)}
-    >
+    <ModalDialog open={open} onClose={onClose} className="pillar-dialog pillar-dialog--narrow" labelledBy="sys-title">
       <div className="pillar-dialog__head">
-        <h1 id={titleId}>Máy chủ &amp; AI Vision</h1>
-        <button type="button" className="btn-outline" style={{ minHeight: 34, padding: '0 8px' }} onClick={onClose} aria-label="Đóng">
-          <X size={16} />
+        <h2 id="sys-title">Cài đặt AI & Hệ thống</h2>
+        <button type="button" className="pillar-dialog__close" onClick={onClose} aria-label="Đóng">
+          <X size={18} />
         </button>
       </div>
-      <div className="pillar-dialog__body">
-        <form
-          className="pillar-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onSave(url);
-          }}
-        >
-          <div className="pillar-field">
-            <label htmlFor="srv-url">API Base URL</label>
-            <input
-              id="srv-url"
-              type="url"
-              required
-              autoFocus
-              autoCorrect="off"
-              spellCheck={false}
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://tether.hangdoistudio.vn/pillar-api"
-            />
-            <span className="pillar-field__hint">
-              Production: <code>https://tether.hangdoistudio.vn/pillar-api</code> · Local Mac:{' '}
-              <code>http://127.0.0.1:8789</code>
-            </span>
-          </div>
-          <div className="pillar-dialog__foot">
-            <button type="submit" className="btn-primary">
-              <Check size={15} /> Lưu URL máy chủ
-            </button>
-          </div>
-        </form>
 
-        {canConfigureGemini ? (
-          <form className="pillar-fieldset pillar-form" onSubmit={handleSaveGemini}>
-            <legend>
-              Gemini Vision API ({geminiConfigured ? 'Đã cấu hình' : 'Chưa gắn key — đang ở chế độ duyệt tay'})
-            </legend>
+      {msg ? (
+        <div className={`notice-banner notice-banner--${msg.tone}`} style={{ marginBottom: 14 }} role="alert">
+          <span>{msg.text}</span>
+        </div>
+      ) : null}
+
+      <div className="pillar-form-section">
+        {/* Primary: AI Activation */}
+        {health?.ok ? (
+          <form onSubmit={handleSaveGemini} className="pillar-fieldset">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <h3 className="pillar-fieldset__title">AI phân loại ảnh (Gemini)</h3>
+              <span
+                className={`pillar-badge ${
+                  health.gemini_configured ? 'pillar-badge--green' : 'pillar-badge--amber'
+                }`}
+              >
+                {health.gemini_configured ? 'Đang hoạt động' : 'Đang tắt'}
+              </span>
+            </div>
+            <p className="pillar-fieldset__hint">
+              {health.gemini_configured
+                ? 'AI đang hoạt động và tự phân loại ảnh theo quy tắc từng dự án.'
+                : 'Chưa có mã khóa AI. Gắn mã khóa Gemini để tự động phân loại ảnh thay vì xếp tay.'}
+            </p>
             <div className="pillar-field">
-              <label htmlFor="srv-gem-key">GEMINI_API_KEY (lưu bảo mật trong .env trên VPS)</label>
+              <label htmlFor="srv-gem-key">Mã khóa Gemini API</label>
               <input
                 id="srv-gem-key"
                 type="password"
                 autoComplete="off"
-                value={geminiKey}
-                onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder={geminiConfigured ? 'Nhập key mới để thay đổi...' : 'AIza...'}
+                placeholder={health.gemini_configured ? 'Đã lưu — dán mã mới nếu muốn thay đổi' : 'Dán mã khóa AIza...'}
+                value={gemKey}
+                onChange={(e) => setGemKey(e.target.value)}
               />
             </div>
-            <div className="pillar-field">
-              <label htmlFor="srv-gem-model">Model Vision</label>
-              <input
-                id="srv-gem-model"
-                type="text"
-                autoCorrect="off"
-                spellCheck={false}
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-              />
-            </div>
-            {keyError ? (
-              <span className="pillar-field__error" role="alert">
-                {keyError}
-              </span>
-            ) : null}
-            <div className="pillar-dialog__foot">
-              <button type="submit" className="btn-soft" disabled={savingKey || !geminiKey.trim()}>
-                <Sparkles size={15} /> {savingKey ? 'Đang lưu...' : 'Lưu Gemini Key'}
+            <div>
+              <button type="submit" className="btn-primary" disabled={savingGem || !gemKey.trim()}>
+                {savingGem ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
+                <span>Lưu mã khóa AI</span>
               </button>
             </div>
           </form>
         ) : null}
+
+        {/* Session Lock */}
+        {health?.pin_required ? (
+          <div className="pillar-fieldset">
+            <h3 className="pillar-fieldset__title">Phiên đăng nhập studio</h3>
+            <p className="pillar-fieldset__hint">
+              Khóa ứng dụng khi dùng trên máy tính chung của studio để người khác không chỉnh nhầm dự án.
+            </p>
+            <div>
+              <button type="button" className="btn-outline btn-sm" onClick={onLockPin}>
+                <LogOut size={14} /> Khóa màn hình ngay
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Advanced Technical Settings (Collapsed by default) */}
+        <details className="tech-disclosure" open={!health?.ok}>
+          <summary>
+            <span>Cài đặt nâng cao (dành cho kỹ thuật)</span>
+            <ChevronDown size={16} aria-hidden="true" />
+          </summary>
+          <div className="tech-disclosure__body">
+            <div className="pillar-field">
+              <label htmlFor="srv-gem-model">Phiên bản mô hình AI</label>
+              <input
+                id="srv-gem-model"
+                type="text"
+                value={gemModel}
+                onChange={(e) => setGemModel(e.target.value)}
+              />
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                onSavedApiBase(urlVal);
+              }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <div className="pillar-field">
+                <label htmlFor="srv-url">Địa chỉ máy chủ API</label>
+                <input
+                  id="srv-url"
+                  type="url"
+                  value={urlVal}
+                  onChange={(e) => setUrlVal(e.target.value)}
+                />
+                <span className="pillar-field__hint">
+                  Mặc định sử dụng máy chủ trực tuyến của Hang Đôi Studio. Chỉ đổi khi bộ phận kỹ thuật yêu cầu.
+                </span>
+              </div>
+              <div>
+                <button type="submit" className="btn-outline btn-sm">
+                  Lưu địa chỉ máy chủ
+                </button>
+              </div>
+            </form>
+          </div>
+        </details>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 }
 
-function LightboxDialog({
-  item,
+/* ==================== Confirm Dialog ==================== */
+
+function ConfirmDialog({
+  state,
   onClose,
 }: {
-  item: { title: string; subtitle: string; src: string } | null;
+  state: ConfirmState | null;
   onClose: () => void;
 }) {
-  const dlgRef = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  useLightDismissDialog(dlgRef, Boolean(item), onClose);
+  const [busy, setBusy] = useState(false);
+
+  const handleConfirm = async () => {
+    if (!state) return;
+    setBusy(true);
+    try {
+      await state.onConfirm();
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <dialog
-      ref={dlgRef}
-      className="pillar-dialog pillar-dialog--wide"
-      aria-labelledby={titleId}
-      {...({ closedby: 'any' } as Record<string, string>)}
+    <ModalDialog
+      open={!!state}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      className="pillar-dialog pillar-dialog--narrow"
+      labelledBy="confirm-title"
     >
-      <div className="pillar-dialog__head">
-        <div>
-          <h1 id={titleId}>{item?.title || 'Xem ảnh'}</h1>
-          {item?.subtitle ? (
-            <div style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: 2 }}>{item.subtitle}</div>
-          ) : null}
+      {state ? (
+        <>
+          <div className="pillar-dialog__head">
+            <h2 id="confirm-title">{state.title}</h2>
+            <button
+              type="button"
+              className="pillar-dialog__close"
+              onClick={onClose}
+              disabled={busy}
+              aria-label="Đóng"
+            >
+              <X size={18} />
+            </button>
+          </div>
+          <p style={{ margin: 0, fontSize: '0.88rem', lineHeight: 1.55, color: 'var(--ps-muted)' }}>
+            {state.description}
+          </p>
+          <div className="pillar-dialog__footer">
+            <button type="button" className="btn-outline" onClick={onClose} disabled={busy}>
+              Quay lại
+            </button>
+            <button
+              type="button"
+              className={state.tone === 'danger' ? 'btn-danger-solid' : 'btn-primary'}
+              onClick={() => void handleConfirm()}
+              disabled={busy}
+            >
+              {busy ? <Loader2 size={15} className="spin" /> : null}
+              <span>{state.confirmLabel}</span>
+            </button>
+          </div>
+        </>
+      ) : null}
+    </ModalDialog>
+  );
+}
+
+/* ==================== Darkroom Lightbox (With Keyboard Shortcuts & Teach AI) ==================== */
+
+function DarkroomLightboxDialog({
+  open,
+  items,
+  itemIndex,
+  sheet,
+  pillars,
+  api,
+  onChangeIndex,
+  onOverride,
+  onClose,
+}: {
+  open: boolean;
+  items: MediaItem[];
+  itemIndex: number | null;
+  sheet: { title: string; subtitle: string; url: string } | null;
+  pillars: PillarDef[];
+  api: PillarApiClient;
+  onChangeIndex: (next: number) => void;
+  onOverride: (item: MediaItem, newPillarKey: string, learnRuleText?: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [ruleNote, setRuleNote] = useState('');
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const item = itemIndex !== null ? items[itemIndex] || null : null;
+  const imgUrl = sheet ? sheet.url : item ? api.thumbUrl(item.job_id, item.id) : '';
+  const hasPrev = itemIndex !== null && itemIndex > 0;
+  const hasNext = itemIndex !== null && itemIndex < items.length - 1;
+
+  useEffect(() => {
+    setImgFailed(false);
+    setRuleNote('');
+  }, [imgUrl]);
+
+  // Keyboard navigation & instant 1/2/3 Pillar shortcuts inside Lightbox
+  useEffect(() => {
+    if (!open || !item || itemIndex === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowLeft' && itemIndex > 0) {
+        e.preventDefault();
+        onChangeIndex(itemIndex - 1);
+      } else if (e.key === 'ArrowRight' && itemIndex < items.length - 1) {
+        e.preventDefault();
+        onChangeIndex(itemIndex + 1);
+      } else if (/^[1-9]$/.test(e.key)) {
+        const pIdx = Number(e.key) - 1;
+        const targetPillar = pillars[pIdx];
+        if (targetPillar) {
+          e.preventDefault();
+          void onOverride(item, targetPillar.key, ruleNote);
+          if (ruleNote.trim()) setRuleNote('');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, item, itemIndex, items.length, pillars, ruleNote, onChangeIndex, onOverride]);
+
+  return (
+    <ModalDialog open={open} onClose={onClose} className="pillar-lightbox" labelledBy="lb-title">
+      <div className="pillar-lightbox__head">
+        <div className="pillar-lightbox__title">
+          <h2 id="lb-title">
+            {sheet ? sheet.title : item ? item.filename : 'Xem ảnh'}
+          </h2>
+          <div className="pillar-lightbox__sub">
+            {sheet
+              ? sheet.subtitle
+              : item && itemIndex !== null
+                ? `Ảnh ${itemIndex + 1}/${items.length} · Đợt ${item.shoot_name} · Mức chắc chắn ${Math.round(
+                    item.confidence * 100,
+                  )}%${item.reason ? ` · ${item.reason}` : ''}`
+                : ''}
+          </div>
         </div>
-        <button type="button" className="btn-outline" style={{ minHeight: 34, padding: '0 8px' }} onClick={onClose} aria-label="Đóng">
-          <X size={16} />
+        <button
+          type="button"
+          className="dr-btn"
+          onClick={onClose}
+          aria-label="Đóng khung xem ảnh"
+        >
+          <X size={16} /> Đóng
         </button>
       </div>
-      <div className="pillar-dialog__body">
-        {item ? <img className="lightbox-img" src={item.src} alt={item.title} /> : null}
+
+      <div className="pillar-lightbox__stage">
+        {!sheet && itemIndex !== null ? (
+          <button
+            type="button"
+            className="pillar-lightbox__nav pillar-lightbox__nav--prev"
+            disabled={!hasPrev}
+            onClick={() => hasPrev && onChangeIndex(itemIndex - 1)}
+            aria-label="Ảnh trước"
+          >
+            <ChevronLeft size={22} />
+          </button>
+        ) : null}
+
+        {imgFailed ? (
+          <div className="review-card__fallback" style={{ padding: 48 }}>
+            <ImageIcon size={32} />
+            <span>Không tải được ảnh xem trước</span>
+          </div>
+        ) : (
+          <img
+            src={imgUrl}
+            alt={sheet ? sheet.title : item?.filename || 'Ảnh xem trước'}
+            onError={() => setImgFailed(true)}
+          />
+        )}
+
+        {!sheet && itemIndex !== null ? (
+          <button
+            type="button"
+            className="pillar-lightbox__nav pillar-lightbox__nav--next"
+            disabled={!hasNext}
+            onClick={() => hasNext && onChangeIndex(itemIndex + 1)}
+            aria-label="Ảnh sau"
+          >
+            <ChevronRight size={22} />
+          </button>
+        ) : null}
       </div>
-    </dialog>
+
+      {!sheet && item ? (
+        <div className="pillar-lightbox__controls">
+          <div className="pillar-lightbox__pillars">
+            <div className="pillar-lightbox__pillar-btns" role="group" aria-label="Chọn nhóm Pillar nhanh">
+              {pillars.map((pl, pIdx) => (
+                <button
+                  type="button"
+                  key={pl.key}
+                  className={`lb-pillar-btn ${item.pillar_key === pl.key ? 'is-active' : ''}`}
+                  onClick={() => {
+                    void onOverride(item, pl.key, ruleNote);
+                    if (ruleNote.trim()) setRuleNote('');
+                  }}
+                >
+                  <span className="lb-kbd">{pIdx + 1}</span>
+                  <span>{pl.name}</span>
+                </button>
+              ))}
+            </div>
+            <span style={{ fontSize: '0.78rem', color: '#a1a1aa' }}>
+              Phím tắt: ← / → chuyển ảnh · phím 1–{pillars.length} đổi nhóm
+            </span>
+          </div>
+
+          <div className="pillar-lightbox__teach">
+            <label htmlFor="lb-teach-input" className="sr-only">
+              Ghi nhớ quy tắc cho AI khi đổi nhóm ảnh này
+            </label>
+            <input
+              id="lb-teach-input"
+              type="text"
+              placeholder="Ghi chú dạy AI (tùy chọn, VD: Ly rượu đặt trên quầy bar vẫn tính là Menu) — sau đó bấm chọn nhóm bên trên…"
+              value={ruleNote}
+              onChange={(e) => setRuleNote(e.target.value)}
+            />
+          </div>
+        </div>
+      ) : null}
+    </ModalDialog>
   );
 }

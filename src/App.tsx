@@ -21,8 +21,8 @@ const apps: HubApp[] = [
     icon: HardDrive,
   },
   {
-    name: 'Pillar Sorter',
-    description: 'Tự động quét folder chụp mới, xuất RAW chuẩn studio và phân loại ảnh theo Pillar bằng AI.',
+    name: 'Phân loại ảnh (Pillar)',
+    description: 'Tự động tìm đợt chụp mới trên Drive, xuất ảnh từ file RAW và phân loại theo nhóm Pillar bằng AI.',
     path: '/pillar-sorter',
     status: 'ready',
     icon: FolderKanban,
@@ -106,7 +106,7 @@ function App() {
   }
   if (path === '/pillar-sorter' || path.startsWith('/pillar-sorter/')) {
     return (
-      <Suspense fallback={<div className="route-loading" aria-live="polite">Đang mở Pillar Sorter…</div>}>
+      <Suspense fallback={<div className="route-loading" aria-live="polite">Đang mở Phân loại ảnh…</div>}>
         <PillarSorterApp />
       </Suspense>
     );
