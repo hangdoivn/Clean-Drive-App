@@ -226,10 +226,10 @@ export class PillarApiClient {
   readonly pin: string;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(baseUrl: string, pin = '', fetchImpl: typeof fetch = fetch) {
+  constructor(baseUrl: string, pin = '', fetchImpl?: typeof fetch) {
     this.baseUrl = normalizeApiBase(baseUrl);
     this.pin = (pin || '').trim();
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl = fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -238,7 +238,8 @@ export class PillarApiClient {
       ...((init?.headers as Record<string, string>) || {}),
     };
     if (this.pin) headers['X-Pillar-Pin'] = this.pin;
-    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+    const doFetch = this.fetchImpl;
+    const res = await doFetch(`${this.baseUrl}${path}`, {
       ...init,
       headers,
     });

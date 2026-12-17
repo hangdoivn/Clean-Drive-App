@@ -195,6 +195,10 @@ export default function PillarSorterApp() {
   }
 
   useEffect(() => {
+    document.title = 'Pillar Sorter — Hang Đôi Apps';
+  }, []);
+
+  useEffect(() => {
     void loadBootstrap();
   }, [loadBootstrap]);
 
@@ -427,12 +431,11 @@ export default function PillarSorterApp() {
 
       {!health?.ok ? (
         <main className="offline-card">
-          <p className="eyebrow">Cần khởi động Backend Pillar Sorter</p>
+          <p className="eyebrow">Mất kết nối máy chủ Pillar Sorter</p>
           <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Không kết nối được tới {apiBase}</h1>
           <p style={{ margin: 0, color: 'var(--muted)', lineHeight: 1.5 }}>
-            {connError || 'Khởi chạy service Python cục bộ (hoặc đổi sang URL VPS Hostinger trong nút Máy chủ).'}
+            {connError || 'Kiểm tra kết nối mạng hoặc thử tải lại. Không cần chạy server trên máy cá nhân khi dùng máy chủ VPS.'}
           </p>
-          <code>bash services/pillar-sorter/start_local.command</code>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <button type="button" className="btn-primary" onClick={() => void loadBootstrap()}>
               <RefreshCw size={15} /> Thử kết nối lại
