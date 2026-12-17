@@ -1,7 +1,8 @@
 import { lazy, Suspense } from 'react';
-import { AppWindow, ArrowUpRight, HardDrive, Megaphone, CalendarDays, BriefcaseBusiness } from 'lucide-react';
+import { AppWindow, ArrowUpRight, FolderKanban, HardDrive, Megaphone, CalendarDays, BriefcaseBusiness } from 'lucide-react';
 
 const CleanDriveApp = lazy(() => import('./CleanDriveApp'));
+const PillarSorterApp = lazy(() => import('./PillarSorterApp'));
 
 type HubApp = {
   name: string;
@@ -18,6 +19,13 @@ const apps: HubApp[] = [
     path: '/clean-drive',
     status: 'ready',
     icon: HardDrive,
+  },
+  {
+    name: 'Pillar Sorter',
+    description: 'Tự động quét folder chụp mới, xuất RAW chuẩn studio và phân loại ảnh theo Pillar bằng AI.',
+    path: '/pillar-sorter',
+    status: 'ready',
+    icon: FolderKanban,
   },
   {
     name: 'Media Flow',
@@ -93,6 +101,13 @@ function App() {
     return (
       <Suspense fallback={<div className="route-loading" aria-live="polite">Đang mở Clean Drive…</div>}>
         <CleanDriveApp />
+      </Suspense>
+    );
+  }
+  if (path === '/pillar-sorter') {
+    return (
+      <Suspense fallback={<div className="route-loading" aria-live="polite">Đang mở Pillar Sorter…</div>}>
+        <PillarSorterApp />
       </Suspense>
     );
   }

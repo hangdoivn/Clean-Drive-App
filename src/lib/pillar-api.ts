@@ -1,0 +1,417 @@
+export type PillarDef = {
+  key: string;
+  name: string;
+  folder_name: string;
+  color: string;
+  rules: string;
+};
+
+export type PillarPreset = {
+  id: string;
+  label: string;
+  description: string;
+  pillars: PillarDef[];
+  default_pillar_key: string;
+};
+
+export type ProjectStats = {
+  total_committed: number;
+  pending_review: number;
+  by_pillar: Record<string, number>;
+};
+
+export type PillarProject = {
+  id: string;
+  name: string;
+  root_ref: string;
+  source_ref: string;
+  pillar_root_ref: string;
+  pillar_root_rel: string;
+  preset_id: string;
+  pillars: PillarDef[];
+  default_pillar_key: string;
+  auto_commit: boolean;
+  also_save_anh_goc: boolean;
+  watch_enabled: boolean;
+  confidence_threshold: number;
+  created_at: string;
+  updated_at: string;
+  stats?: ProjectStats;
+  pillar_link?: string;
+};
+
+export type PillarJobStatus =
+  | 'queued'
+  | 'scanning'
+  | 'exporting'
+  | 'classifying'
+  | 'review'
+  | 'committing'
+  | 'done'
+  | 'error'
+  | 'cancelled';
+
+export type PillarJob = {
+  id: string;
+  project_id: string;
+  shoot_name: string;
+  shoot_ref: string;
+  status: PillarJobStatus;
+  stage_message: string;
+  total_files: number;
+  done_files: number;
+  exported_raws: number;
+  copied_jpgs: number;
+  borderline_count: number;
+  error_count: number;
+  error_message: string;
+  sheets: string[];
+  started_at: string;
+  finished_at: string | null;
+};
+
+export type ShootScan = {
+  shoot_name: string;
+  shoot_ref: string;
+  new_jpg_count: number;
+  new_raw_only_count: number;
+  new_total: number;
+  already_processed: number;
+  total_media_found: number;
+  latest_job: PillarJob | null;
+};
+
+export type MediaItem = {
+  id: string;
+  project_id: string;
+  job_id: string;
+  shoot_name: string;
+  source_ref: string;
+  source_rel: string;
+  filename: string;
+  stem: string;
+  source_type: 'jpg' | 'raw';
+  size_bytes: number;
+  sheet_index: number;
+  sheet_cell: number;
+  thumb_path: string;
+  ai_pillar_key: string;
+  pillar_key: string;
+  confidence: number;
+  reason: string;
+  needs_review: boolean;
+  reviewed_by_human: boolean;
+  dest_ref: string;
+  dest_name: string;
+  status: 'discovered' | 'exported' | 'classified' | 'review' | 'committed' | 'skipped_existing' | 'error';
+  error_message: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FeedbackRule = {
+  id: number;
+  project_id: string;
+  rule_text: string;
+  from_pillar_key: string;
+  to_pillar_key: string;
+  example_filename: string;
+  created_at: string;
+};
+
+export type ServiceHealth = {
+  ok: boolean;
+  service: string;
+  drive_mode: 'local' | 'google' | string;
+  classifier_engine: 'gemini' | 'heuristic' | string;
+  gemini_configured: boolean;
+  gemini_model: string;
+  watch_enabled: boolean;
+  pin_required?: boolean;
+  free_gb: number;
+};
+
+const STORAGE_KEY = 'hangdoi.pillar_sorter.api_base';
+const PIN_STORAGE_KEY = 'hangdoi.pillar_sorter.pin';
+const PROD_API_BASE = 'https://tether.hangdoistudio.vn/pillar-api';
+const LOCAL_API_BASE = 'http://127.0.0.1:8789';
+
+export function resolveDefaultApiBase(hostname?: string): string {
+  const envUrl = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_PILLAR_API_URL;
+  if (envUrl && envUrl.trim()) return envUrl.trim().replace(/\/+$/, '');
+  const host =
+    hostname ?? (typeof window !== 'undefined' && window.location ? window.location.hostname : '127.0.0.1');
+  if (host === 'localhost' || host === '127.0.0.1') return LOCAL_API_BASE;
+  return PROD_API_BASE;
+}
+
+export function normalizeApiBase(raw: string): string {
+  return (raw || '').trim().replace(/\/+$/, '') || resolveDefaultApiBase();
+}
+
+export function getSavedApiBase(): string {
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    if (saved && saved.trim()) return normalizeApiBase(saved);
+  } catch {
+    // ignore storage errors
+  }
+  return resolveDefaultApiBase();
+}
+
+export function saveApiBase(url: string): string {
+  const clean = normalizeApiBase(url);
+  try {
+    window.localStorage.setItem(STORAGE_KEY, clean);
+  } catch {
+    // ignore
+  }
+  return clean;
+}
+
+export function getSavedPin(): string {
+  try {
+    return window.localStorage.getItem(PIN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function savePin(pin: string): void {
+  try {
+    if (pin.trim()) window.localStorage.setItem(PIN_STORAGE_KEY, pin.trim());
+    else window.localStorage.removeItem(PIN_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function isJobActive(status: PillarJobStatus | undefined): boolean {
+  return (
+    status === 'queued' ||
+    status === 'scanning' ||
+    status === 'exporting' ||
+    status === 'classifying' ||
+    status === 'committing'
+  );
+}
+
+export function jobStatusLabel(status: PillarJobStatus): string {
+  switch (status) {
+    case 'queued':
+      return 'Đang xếp hàng';
+    case 'scanning':
+      return 'Đang quét file';
+    case 'exporting':
+      return 'Đang xuất RAW';
+    case 'classifying':
+      return 'AI đang phân loại';
+    case 'review':
+      return 'Chờ duyệt giáp ranh';
+    case 'committing':
+      return 'Đang lưu vào Pillar';
+    case 'done':
+      return 'Hoàn tất';
+    case 'error':
+      return 'Có lỗi';
+    case 'cancelled':
+      return 'Đã hủy';
+    default:
+      return status;
+  }
+}
+
+export class PillarApiClient {
+  readonly baseUrl: string;
+  readonly pin: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(baseUrl: string, pin = '', fetchImpl: typeof fetch = fetch) {
+    this.baseUrl = normalizeApiBase(baseUrl);
+    this.pin = (pin || '').trim();
+    this.fetchImpl = fetchImpl;
+  }
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...((init?.headers as Record<string, string>) || {}),
+    };
+    if (this.pin) headers['X-Pillar-Pin'] = this.pin;
+    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      ...init,
+      headers,
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const data = (await res.json()) as { detail?: string };
+        if (data?.detail) msg = data.detail;
+      } catch {
+        // ignore parse error
+      }
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return (await res.json()) as T;
+  }
+
+  health(): Promise<ServiceHealth> {
+    return this.request<ServiceHealth>('/healthz');
+  }
+
+  verifyPin(): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>('/api/auth/verify', { method: 'POST' });
+  }
+
+  setGeminiKey(apiKey: string, model?: string): Promise<{ ok: boolean; gemini_configured: boolean; gemini_model: string }> {
+    return this.request<{ ok: boolean; gemini_configured: boolean; gemini_model: string }>('/api/config/gemini', {
+      method: 'POST',
+      body: JSON.stringify({ api_key: apiKey, model }),
+    });
+  }
+
+  presets(): Promise<{ presets: PillarPreset[] }> {
+    return this.request<{ presets: PillarPreset[] }>('/api/presets');
+  }
+
+  listProjects(): Promise<{ projects: PillarProject[] }> {
+    return this.request<{ projects: PillarProject[] }>('/api/projects');
+  }
+
+  discoverProjects(): Promise<{ projects: PillarProject[] }> {
+    return this.request<{ projects: PillarProject[] }>('/api/projects/discover', { method: 'POST' });
+  }
+
+  createProject(payload: {
+    name: string;
+    source_ref: string;
+    pillar_root_ref?: string;
+    pillar_root_rel?: string;
+    preset_id: string;
+    pillars?: PillarDef[];
+    default_pillar_key: string;
+    auto_commit: boolean;
+    also_save_anh_goc: boolean;
+    watch_enabled: boolean;
+    confidence_threshold: number;
+  }): Promise<{ project: PillarProject }> {
+    return this.request<{ project: PillarProject }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  updateProject(projectId: string, patch: Partial<PillarProject>): Promise<{ project: PillarProject }> {
+    return this.request<{ project: PillarProject }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  deleteProject(projectId: string): Promise<{ deleted: boolean }> {
+    return this.request<{ deleted: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  scanShoots(projectId: string): Promise<{ shoots: ShootScan[] }> {
+    return this.request<{ shoots: ShootScan[] }>(`/api/projects/${encodeURIComponent(projectId)}/shoots`);
+  }
+
+  runShoot(projectId: string, shootName: string, shootRef: string): Promise<{ job: PillarJob }> {
+    return this.request<{ job: PillarJob }>(`/api/projects/${encodeURIComponent(projectId)}/run-shoot`, {
+      method: 'POST',
+      body: JSON.stringify({ shoot_name: shootName, shoot_ref: shootRef }),
+    });
+  }
+
+  scanWatchedNow(): Promise<{ triggered_jobs: PillarJob[] }> {
+    return this.request<{ triggered_jobs: PillarJob[] }>('/api/watch/scan-now', { method: 'POST' });
+  }
+
+  listJobs(projectId: string): Promise<{ jobs: PillarJob[] }> {
+    return this.request<{ jobs: PillarJob[] }>(`/api/jobs?project_id=${encodeURIComponent(projectId)}`);
+  }
+
+  commitJob(jobId: string): Promise<{ job: PillarJob }> {
+    return this.request<{ job: PillarJob }>(`/api/jobs/${encodeURIComponent(jobId)}/commit`, {
+      method: 'POST',
+    });
+  }
+
+  cancelJob(jobId: string): Promise<{ cancelled: boolean }> {
+    return this.request<{ cancelled: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+    });
+  }
+
+  listItems(params: {
+    project_id?: string;
+    job_id?: string;
+    status?: string;
+    pillar_key?: string;
+    only_review?: boolean;
+    search?: string;
+    limit?: number;
+  }): Promise<{ items: MediaItem[] }> {
+    const qs = new URLSearchParams();
+    if (params.project_id) qs.set('project_id', params.project_id);
+    if (params.job_id) qs.set('job_id', params.job_id);
+    if (params.status) qs.set('status', params.status);
+    if (params.pillar_key) qs.set('pillar_key', params.pillar_key);
+    if (params.only_review) qs.set('only_review', 'true');
+    if (params.search) qs.set('search', params.search);
+    if (params.limit) qs.set('limit', String(params.limit));
+    return this.request<{ items: MediaItem[] }>(`/api/items?${qs.toString()}`);
+  }
+
+  overrideItem(itemId: string, pillarKey: string, learnRuleText = ''): Promise<{ item: MediaItem }> {
+    return this.request<{ item: MediaItem }>(`/api/items/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pillar_key: pillarKey, learn_rule_text: learnRuleText }),
+    });
+  }
+
+  listFeedbackRules(projectId: string): Promise<{ rules: FeedbackRule[] }> {
+    return this.request<{ rules: FeedbackRule[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/feedback-rules`,
+    );
+  }
+
+  addFeedbackRule(
+    projectId: string,
+    ruleText: string,
+    fromKey = '',
+    toKey = '',
+  ): Promise<{ rule: FeedbackRule }> {
+    return this.request<{ rule: FeedbackRule }>(
+      `/api/projects/${encodeURIComponent(projectId)}/feedback-rules`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ rule_text: ruleText, from_pillar_key: fromKey, to_pillar_key: toKey }),
+      },
+    );
+  }
+
+  deleteFeedbackRule(ruleId: number): Promise<{ deleted: boolean }> {
+    return this.request<{ deleted: boolean }>(`/api/feedback-rules/${ruleId}`, { method: 'DELETE' });
+  }
+
+  private pinQuery(): string {
+    return this.pin ? `?pin=${encodeURIComponent(this.pin)}` : '';
+  }
+
+  thumbUrl(jobId: string, itemId: string): string {
+    return `${this.baseUrl}/api/artifacts/${encodeURIComponent(jobId)}/thumb/${encodeURIComponent(itemId)}${this.pinQuery()}`;
+  }
+
+  sheetUrl(jobId: string, sheetName: string): string {
+    return `${this.baseUrl}/api/artifacts/${encodeURIComponent(jobId)}/sheet/${encodeURIComponent(sheetName)}${this.pinQuery()}`;
+  }
+
+  csvDownloadUrl(projectId: string): string {
+    return `${this.baseUrl}/api/projects/${encodeURIComponent(projectId)}/ledger.csv${this.pinQuery()}`;
+  }
+}
