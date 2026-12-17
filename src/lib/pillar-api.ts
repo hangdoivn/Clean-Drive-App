@@ -17,7 +17,12 @@ export type PillarPreset = {
 export type ProjectStats = {
   total_committed: number;
   pending_review: number;
+  needs_review_count?: number;
   by_pillar: Record<string, number>;
+  drive_by_pillar?: Record<string, number>;
+  drive_total?: number;
+  display_by_pillar?: Record<string, number>;
+  display_total?: number;
 };
 
 export type PillarProject = {
@@ -261,26 +266,39 @@ export function isJobActive(status: PillarJobStatus | undefined): boolean {
 export function jobStatusLabel(status: PillarJobStatus): string {
   switch (status) {
     case 'queued':
-      return 'Đang xếp hàng';
+      return 'Đang chờ lượt';
     case 'scanning':
-      return 'Đang quét file';
+      return 'Đang quét ảnh';
     case 'exporting':
-      return 'Đang xuất RAW';
+      return 'Đang xuất ảnh RAW';
     case 'classifying':
       return 'AI đang phân loại';
     case 'review':
-      return 'Chờ duyệt giáp ranh';
+      return 'Cần kiểm tra lại';
     case 'committing':
-      return 'Đang lưu vào Pillar';
+      return 'Đang lưu vào Drive';
     case 'done':
-      return 'Hoàn tất';
+      return 'Đã lưu xong';
     case 'error':
-      return 'Có lỗi';
+      return 'Gặp lỗi';
     case 'cancelled':
-      return 'Đã hủy';
+      return 'Đã dừng';
     default:
       return status;
   }
+}
+
+export function friendlyHttpError(status: number, rawDetail?: string): string {
+  const detail = (rawDetail || '').trim();
+  if (detail && !/^HTTP \d+$/i.test(detail)) {
+    return detail;
+  }
+  if (status === 401) return 'Phiên đăng nhập đã hết hạn hoặc mật mã nội bộ chưa đúng. Vui lòng nhập lại.';
+  if (status === 403) return 'Bạn chưa có quyền thực hiện thao tác này.';
+  if (status === 404) return 'Không tìm thấy dữ liệu yêu cầu.';
+  if (status === 409) return 'Đợt chụp này đang xử lý hoặc đang chờ kiểm tra.';
+  if (status >= 500) return 'Hệ thống đang bận hoặc tạm gián đoạn. Vui lòng thử lại sau ít phút.';
+  return `Thao tác không thành công (mã ${status}). Vui lòng thử lại.`;
 }
 
 export class PillarApiClient {
@@ -309,14 +327,14 @@ export class PillarApiClient {
       headers,
     });
     if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
+      let detail = '';
       try {
         const data = (await res.json()) as { detail?: string };
-        if (data?.detail) msg = data.detail;
+        if (data?.detail) detail = data.detail;
       } catch {
         // ignore parse error
       }
-      const err = new Error(msg) as Error & { status?: number };
+      const err = new Error(friendlyHttpError(res.status, detail)) as Error & { status?: number };
       err.status = res.status;
       throw err;
     }
@@ -421,8 +439,24 @@ export class PillarApiClient {
     );
   }
 
-  scanWatchedNow(): Promise<{ triggered_jobs: PillarJob[] }> {
-    return this.request<{ triggered_jobs: PillarJob[] }>('/api/watch/scan-now', { method: 'POST' });
+  commitAllReviews(projectIdOrSlug: string): Promise<{ committed_jobs: PillarJob[] }> {
+    return this.request<{ committed_jobs: PillarJob[] }>(
+      `/api/projects/${encodeURIComponent(projectIdOrSlug)}/commit-all-reviews`,
+      { method: 'POST' },
+    );
+  }
+
+  syncProjectCounts(projectIdOrSlug: string): Promise<{ drive_counts: Record<string, number>; project: PillarProject | null }> {
+    return this.request<{ drive_counts: Record<string, number>; project: PillarProject | null }>(
+      `/api/projects/${encodeURIComponent(projectIdOrSlug)}/sync-counts`,
+      { method: 'POST' },
+    );
+  }
+
+  scanWatchedNow(): Promise<{ triggered_jobs: PillarJob[]; skipped_reason?: string }> {
+    return this.request<{ triggered_jobs: PillarJob[]; skipped_reason?: string }>('/api/watch/scan-now', {
+      method: 'POST',
+    });
   }
 
   listJobs(projectId: string): Promise<{ jobs: PillarJob[] }> {
@@ -441,30 +475,53 @@ export class PillarApiClient {
     });
   }
 
+  discardJob(jobId: string): Promise<{ deleted: boolean }> {
+    return this.request<{ deleted: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+    });
+  }
+
   listItems(params: {
     project_id?: string;
     job_id?: string;
     status?: string;
     pillar_key?: string;
+    shoot_name?: string;
     only_review?: boolean;
     search?: string;
     limit?: number;
-  }): Promise<{ items: MediaItem[] }> {
+    offset?: number;
+  }): Promise<{ items: MediaItem[]; total?: number; limit?: number; offset?: number }> {
     const qs = new URLSearchParams();
     if (params.project_id) qs.set('project_id', params.project_id);
     if (params.job_id) qs.set('job_id', params.job_id);
     if (params.status) qs.set('status', params.status);
     if (params.pillar_key) qs.set('pillar_key', params.pillar_key);
+    if (params.shoot_name) qs.set('shoot_name', params.shoot_name);
     if (params.only_review) qs.set('only_review', 'true');
     if (params.search) qs.set('search', params.search);
     if (params.limit) qs.set('limit', String(params.limit));
-    return this.request<{ items: MediaItem[] }>(`/api/items?${qs.toString()}`);
+    if (typeof params.offset === 'number' && params.offset > 0) qs.set('offset', String(params.offset));
+    return this.request<{ items: MediaItem[]; total?: number; limit?: number; offset?: number }>(
+      `/api/items?${qs.toString()}`,
+    );
   }
 
   overrideItem(itemId: string, pillarKey: string, learnRuleText = ''): Promise<{ item: MediaItem }> {
     return this.request<{ item: MediaItem }>(`/api/items/${encodeURIComponent(itemId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ pillar_key: pillarKey, learn_rule_text: learnRuleText }),
+    });
+  }
+
+  batchOverrideItems(
+    itemIds: string[],
+    pillarKey: string,
+    learnRuleText = '',
+  ): Promise<{ items: MediaItem[]; count: number }> {
+    return this.request<{ items: MediaItem[]; count: number }>('/api/items/batch-override', {
+      method: 'POST',
+      body: JSON.stringify({ item_ids: itemIds, pillar_key: pillarKey, learn_rule_text: learnRuleText }),
     });
   }
 

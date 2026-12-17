@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  friendlyHttpError,
   isJobActive,
   jobStatusLabel,
   normalizeApiBase,
@@ -28,7 +29,10 @@ describe('pillar-api helpers', () => {
     expect(isJobActive('review')).toBe(false);
     expect(isJobActive('done')).toBe(false);
     expect(isJobActive('error')).toBe(false);
-    expect(jobStatusLabel('review')).toContain('giáp ranh');
+    expect(jobStatusLabel('review')).toBe('Cần kiểm tra lại');
+    expect(friendlyHttpError(401)).toContain('hết hạn');
+    expect(friendlyHttpError(502)).toContain('Hệ thống đang bận');
+    expect(friendlyHttpError(400, 'Lỗi riêng')).toBe('Lỗi riêng');
   });
 
   it('builds artifact and CSV URLs safely and handles API error detail', async () => {
