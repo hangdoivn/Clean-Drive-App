@@ -563,8 +563,7 @@ export default function PillarSorterApp() {
           <p className="eyebrow">Xác thực nội bộ · Hang Đôi Studio</p>
           <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Nhập mã PIN để mở Pillar Sorter</h1>
           <p style={{ margin: 0, color: 'var(--muted)', lineHeight: 1.5 }}>
-            Dùng chung mã PIN truy cập với Tether Cloud (`tether.hangdoistudio.vn`). Kết nối hiện tại:{' '}
-            <code>{apiBase}</code>
+            Dùng chung mã PIN nội bộ của Hang Đôi Studio.
           </p>
           <form className="pillar-form" onSubmit={handleUnlockPin} noValidate>
             <div className="pillar-field">
@@ -594,9 +593,6 @@ export default function PillarSorterApp() {
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <button type="submit" className="btn-primary">
                 <Check size={15} /> Mở khóa
-              </button>
-              <button type="button" className="btn-outline" onClick={() => setServerOpen(true)}>
-                <Server size={15} /> Đổi máy chủ
               </button>
             </div>
           </form>
