@@ -3,8 +3,10 @@ import {
   isJobActive,
   jobStatusLabel,
   normalizeApiBase,
+  parsePillarSlugFromPath,
   PillarApiClient,
   resolveDefaultApiBase,
+  slugifyProjectName,
 } from './pillar-api';
 
 describe('pillar-api helpers', () => {
@@ -73,5 +75,13 @@ describe('pillar-api helpers', () => {
     const res = await api.health();
     expect(res.ok).toBe(true);
     expect(seenThis).toBeUndefined();
+  });
+
+  it('generates Vietnamese-safe slugs and parses /pillar-sorter/:slug routes', () => {
+    expect(slugifyProjectName('Tempura Akimitsu')).toBe('tempura-akimitsu');
+    expect(slugifyProjectName('Nhà Hàng Phở Đêm')).toBe('nha-hang-pho-dem');
+    expect(parsePillarSlugFromPath('/pillar-sorter/tempura-akimitsu')).toBe('tempura-akimitsu');
+    expect(parsePillarSlugFromPath('/pillar-sorter/nanatsu/')).toBe('nanatsu');
+    expect(parsePillarSlugFromPath('/pillar-sorter')).toBe('');
   });
 });

@@ -790,6 +790,101 @@ dialog.pillar-dialog::backdrop {
   overflow-x: auto;
 }
 
+/* Google Drive visual picker & Slug bar */
+.slug-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid #d5e0f7;
+  border-radius: 999px;
+  background: #f5f8ff;
+  color: var(--blue-dark);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.slug-input-group {
+  display: flex;
+  align-items: center;
+  border: 1px solid #c9d3e2;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.slug-input-group__prefix {
+  padding: 0 10px;
+  color: var(--muted);
+  background: #f4f7fb;
+  border-right: 1px solid var(--line);
+  font-size: 0.82rem;
+  line-height: 44px;
+  white-space: nowrap;
+}
+
+.slug-input-group input {
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.drive-picker-list {
+  display: grid;
+  gap: 6px;
+  max-height: 290px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fafd;
+}
+
+.drive-picker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #e6ebf4;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.drive-picker-row__name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 0.86rem;
+  font-weight: 680;
+  color: var(--ink);
+}
+
+.drive-picker-row__name:hover {
+  color: var(--blue);
+}
+
+.drive-picker-row__name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drive-status-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #d5e0f7;
+  border-radius: 13px;
+  background: #f6f9ff;
+}
+
 @media (max-width: 960px) {
   .pillar-layout {
     grid-template-columns: minmax(0, 1fr);
