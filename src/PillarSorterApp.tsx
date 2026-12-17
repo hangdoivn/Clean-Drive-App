@@ -489,35 +489,30 @@ export default function PillarSorterApp() {
           </a>
         </div>
 
-        <div className="topbar__actions">
-          <div className={health?.ok ? 'data-badge is-live' : 'data-badge'} role="status">
-            <span aria-hidden="true" />
-            {health?.ok
-              ? `Cloud VPS · ${driveStatus?.email || (health.drive_mode === 'google' ? 'Google Drive' : 'Local')} · ${
-                  health.gemini_configured ? health.gemini_model : 'Chưa gắn Gemini Key'
-                }`
-              : 'Chưa kết nối Cloud'}
+        {health?.ok && !pinLocked ? (
+          <div className="topbar__actions">
+            <button
+              type="button"
+              className="topbar-drive-pill"
+              onClick={() => setDriveOpen(true)}
+              title="Quản lý kết nối Google Drive"
+            >
+              <span className={driveStatus?.connected ? 'topbar-dot is-live' : 'topbar-dot'} aria-hidden="true" />
+              <span>{driveStatus?.email || 'Google Drive'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn-outline topbar-compact-btn"
+              onClick={() => setServerOpen(true)}
+              aria-label="Cài đặt AI và kết nối"
+              title="Cài đặt AI (Gemini Key)"
+            >
+              <Settings size={15} />
+              <span>Cài đặt</span>
+              {!health.gemini_configured ? <span className="topbar-dot is-warn" aria-hidden="true" /> : null}
+            </button>
           </div>
-          <button
-            type="button"
-            className="btn-soft"
-            onClick={() => setDriveOpen(true)}
-            disabled={!health?.ok || pinLocked}
-          >
-            <Cloud size={15} /> Google Drive
-          </button>
-          <button
-            type="button"
-            className="btn-outline"
-            onClick={() => void handleScanWatchedNow()}
-            disabled={!health?.ok || pinLocked || Boolean(busyMsg)}
-          >
-            <RefreshCw size={15} /> Quét folder mới
-          </button>
-          <button type="button" className="btn-outline" onClick={() => setServerOpen(true)}>
-            <Server size={15} /> AI &amp; Server
-          </button>
-        </div>
+        ) : null}
       </header>
 
       {banner ? (
@@ -603,7 +598,16 @@ export default function PillarSorterApp() {
           <aside className="pillar-sidebar" aria-label="Danh sách dự án">
             <div className="pillar-sidebar__head">
               <h2>Dự án ({projects.length})</h2>
-              <span className="pillar-badge pillar-badge--slate">Auto-Pillar</span>
+              <button
+                type="button"
+                className="btn-outline"
+                style={{ minHeight: 30, padding: '0 9px', fontSize: '0.74rem' }}
+                onClick={() => void handleScanWatchedNow()}
+                disabled={Boolean(busyMsg)}
+                title="Quét folder chụp mới trên tất cả dự án bật theo dõi"
+              >
+                <RefreshCw size={12} /> Quét mới
+              </button>
             </div>
 
             <div className="pillar-sidebar__actions">

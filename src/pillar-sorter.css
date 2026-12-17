@@ -5,6 +5,55 @@
   padding-bottom: calc(40px + env(safe-area-inset-bottom));
 }
 
+.topbar-drive-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  max-width: 240px;
+  padding: 0 13px;
+  color: var(--ink);
+  border: 1px solid #d5dce7;
+  border-radius: 999px;
+  background: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 680;
+  white-space: nowrap;
+}
+
+.topbar-drive-pill:hover {
+  border-color: #b7c6e4;
+  background: #f6f9ff;
+}
+
+.topbar-drive-pill > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-compact-btn {
+  min-height: 38px;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
+.topbar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: #98a2b3;
+}
+
+.topbar-dot.is-live {
+  background: #13a673;
+  box-shadow: 0 0 0 3px rgba(19, 166, 115, 0.14);
+}
+
+.topbar-dot.is-warn {
+  background: #f59e0b;
+}
+
 .pillar-layout {
   display: grid;
   grid-template-columns: 290px minmax(0, 1fr);
