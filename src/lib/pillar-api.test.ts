@@ -1,0 +1,56 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  isJobActive,
+  jobStatusLabel,
+  normalizeApiBase,
+  PillarApiClient,
+  resolveDefaultApiBase,
+} from './pillar-api';
+
+describe('pillar-api helpers', () => {
+  it('normalizes API base URLs and picks prod vs local defaults', () => {
+    expect(normalizeApiBase('http://127.0.0.1:8789///')).toBe('http://127.0.0.1:8789');
+    expect(normalizeApiBase('  https://tether.hangdoistudio.vn/pillar-api/  ')).toBe(
+      'https://tether.hangdoistudio.vn/pillar-api',
+    );
+    expect(resolveDefaultApiBase('localhost')).toBe('http://127.0.0.1:8789');
+    expect(resolveDefaultApiBase('app.hangdoistudio.vn')).toBe('https://tether.hangdoistudio.vn/pillar-api');
+  });
+
+  it('classifies active vs terminal job statuses', () => {
+    expect(isJobActive('queued')).toBe(true);
+    expect(isJobActive('scanning')).toBe(true);
+    expect(isJobActive('exporting')).toBe(true);
+    expect(isJobActive('classifying')).toBe(true);
+    expect(isJobActive('committing')).toBe(true);
+    expect(isJobActive('review')).toBe(false);
+    expect(isJobActive('done')).toBe(false);
+    expect(isJobActive('error')).toBe(false);
+    expect(jobStatusLabel('review')).toContain('giáp ranh');
+  });
+
+  it('builds artifact and CSV URLs safely and handles API error detail', async () => {
+    const mockFetch = vi.fn<typeof fetch>();
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, service: 'pillar-sorter', drive_mode: 'local' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const api = new PillarApiClient('http://127.0.0.1:8789/', '1234', mockFetch);
+    const h = await api.health();
+    expect(h.ok).toBe(true);
+    expect(api.thumbUrl('job 1', 'item/2')).toBe('http://127.0.0.1:8789/api/artifacts/job%201/thumb/item%2F2?pin=1234');
+    expect(api.sheetUrl('j1', 'sheet_01.jpg')).toBe('http://127.0.0.1:8789/api/artifacts/j1/sheet/sheet_01.jpg?pin=1234');
+    expect(api.csvDownloadUrl('proj1')).toBe('http://127.0.0.1:8789/api/projects/proj1/ledger.csv?pin=1234');
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: 'Không tìm thấy dự án' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await expect(api.scanShoots('missing')).rejects.toThrow('Không tìm thấy dự án');
+  });
+});
