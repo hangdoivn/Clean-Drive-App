@@ -53,4 +53,25 @@ describe('pillar-api helpers', () => {
     );
     await expect(api.scanShoots('missing')).rejects.toThrow('Không tìm thấy dự án');
   });
+
+  it('never invokes fetch with PillarApiClient as `this` (prevents browser Illegal invocation)', async () => {
+    let seenThis: unknown = 'unset';
+    const strictBrowserFetch = function (this: unknown) {
+      seenThis = this;
+      if (this && this !== globalThis) {
+        throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    } as unknown as typeof fetch;
+
+    const api = new PillarApiClient('https://tether.hangdoistudio.vn/pillar-api', '', strictBrowserFetch);
+    const res = await api.health();
+    expect(res.ok).toBe(true);
+    expect(seenThis).toBeUndefined();
+  });
 });
