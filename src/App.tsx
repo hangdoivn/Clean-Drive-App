@@ -104,7 +104,7 @@ function App() {
       </Suspense>
     );
   }
-  if (path === '/pillar-sorter') {
+  if (path === '/pillar-sorter' || path.startsWith('/pillar-sorter/')) {
     return (
       <Suspense fallback={<div className="route-loading" aria-live="polite">Đang mở Pillar Sorter…</div>}>
         <PillarSorterApp />

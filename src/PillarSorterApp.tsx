@@ -3,7 +3,12 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronRight,
+  Cloud,
+  Copy,
   Download,
+  ExternalLink,
+  Folder,
   FolderKanban,
   FolderPlus,
   FolderSearch,
@@ -18,13 +23,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { requestAccessToken, WRITE_SCOPE } from './lib/google-auth';
 import {
+  DriveBrowseResult,
+  DriveStatus,
   FeedbackRule,
   getSavedApiBase,
   getSavedPin,
   isJobActive,
   jobStatusLabel,
   MediaItem,
+  parsePillarSlugFromPath,
   PillarApiClient,
   PillarDef,
   PillarJob,
@@ -34,6 +43,7 @@ import {
   savePin,
   ServiceHealth,
   ShootScan,
+  slugifyProjectName,
 } from './lib/pillar-api';
 import './pillar-sorter.css';
 
@@ -107,16 +117,21 @@ function formatBytes(bytes: number): string {
 export default function PillarSorterApp() {
   const [apiBase, setApiBase] = useState<string>(() => getSavedApiBase());
   const [pin, setPin] = useState<string>(() => getSavedPin());
+  const [browserDriveToken, setBrowserDriveToken] = useState<string>('');
   const [pinLocked, setPinLocked] = useState<boolean>(false);
   const [pinInput, setPinInput] = useState<string>('');
   const [pinError, setPinError] = useState<string>('');
-  const api = useMemo(() => new PillarApiClient(apiBase, pin), [apiBase, pin]);
+  const api = useMemo(
+    () => new PillarApiClient(apiBase, pin, undefined, browserDriveToken),
+    [apiBase, pin, browserDriveToken],
+  );
 
   const [health, setHealth] = useState<ServiceHealth | null>(null);
+  const [driveStatus, setDriveStatus] = useState<DriveStatus | null>(null);
   const [connError, setConnError] = useState<string>('');
   const [presets, setPresets] = useState<PillarPreset[]>([]);
   const [projects, setProjects] = useState<PillarProject[]>([]);
-  const [selectedId, setSelectedId] = useState<string>('');
+  const [selectedSlug, setSelectedSlug] = useState<string>(() => parsePillarSlugFromPath(window.location.pathname));
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('shoots');
 
   const [shoots, setShoots] = useState<ShootScan[]>([]);
@@ -134,16 +149,46 @@ export default function PillarSorterApp() {
 
   // Modals
   const [addOpen, setAddOpen] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
   const [serverOpen, setServerOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{ title: string; subtitle: string; src: string } | null>(null);
 
-  const selectedProject = useMemo(
-    () => projects.find((p) => p.id === selectedId) || projects[0] || null,
-    [projects, selectedId],
-  );
+  const selectedProject = useMemo(() => {
+    if (!projects.length) return null;
+    if (selectedSlug) {
+      const bySlug = projects.find(
+        (p) => p.slug?.toLowerCase() === selectedSlug.toLowerCase() || p.id === selectedSlug,
+      );
+      if (bySlug) return bySlug;
+    }
+    return projects[0];
+  }, [projects, selectedSlug]);
+
+  const selectProjectBySlug = useCallback((proj: PillarProject, pushHistory = true) => {
+    const slug = proj.slug || proj.id;
+    setSelectedSlug(slug);
+    const nextPath = `/pillar-sorter/${encodeURIComponent(slug)}`;
+    if (pushHistory && window.location.pathname !== nextPath) {
+      window.history.pushState({ slug }, '', nextPath);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => {
+      setSelectedSlug(parsePillarSlugFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const activeJobs = useMemo(() => jobs.filter((j) => isJobActive(j.status)), [jobs]);
   const reviewJobs = useMemo(() => jobs.filter((j) => j.status === 'review'), [jobs]);
+
+  useEffect(() => {
+    document.title = selectedProject
+      ? `${selectedProject.name} · Pillar Sorter — Hang Đôi Apps`
+      : 'Pillar Sorter — Hang Đôi Apps';
+  }, [selectedProject]);
 
   const loadBootstrap = useCallback(async () => {
     setConnError('');
@@ -162,17 +207,30 @@ export default function PillarSorterApp() {
       } else {
         setPinLocked(false);
       }
-      const [pr, pj] = await Promise.all([api.presets(), api.listProjects()]);
+      const [pr, pj, drv] = await Promise.all([
+        api.presets(),
+        api.listProjects(),
+        api.driveStatus().catch(() => null),
+      ]);
       setPresets(pr.presets);
       setProjects(pj.projects);
-      if (pj.projects.length > 0 && !pj.projects.some((p) => p.id === selectedId)) {
-        setSelectedId(pj.projects[0].id);
+      setDriveStatus(drv);
+      if (pj.projects.length > 0) {
+        const urlSlug = parsePillarSlugFromPath(window.location.pathname);
+        const matched = urlSlug
+          ? pj.projects.find((p) => p.slug?.toLowerCase() === urlSlug.toLowerCase() || p.id === urlSlug)
+          : null;
+        const chosen = matched || pj.projects[0];
+        setSelectedSlug(chosen.slug || chosen.id);
+        if (!urlSlug && chosen.slug) {
+          window.history.replaceState({ slug: chosen.slug }, '', `/pillar-sorter/${encodeURIComponent(chosen.slug)}`);
+        }
       }
     } catch (err) {
       setHealth(null);
-      setConnError(err instanceof Error ? err.message : 'Không kết nối được Pillar Sorter backend.');
+      setConnError(err instanceof Error ? err.message : 'Không kết nối được máy chủ Cloud Pillar Sorter.');
     }
-  }, [api, selectedId]);
+  }, [api]);
 
   async function handleUnlockPin(e: React.FormEvent) {
     e.preventDefault();
@@ -193,10 +251,6 @@ export default function PillarSorterApp() {
       setPinError('Mã PIN chưa đúng. Hãy dùng mã PIN nội bộ của Hang Đôi Studio (chung với Tether Cloud).');
     }
   }
-
-  useEffect(() => {
-    document.title = 'Pillar Sorter — Hang Đôi Apps';
-  }, []);
 
   useEffect(() => {
     void loadBootstrap();
@@ -256,19 +310,70 @@ export default function PillarSorterApp() {
   }, [activeJobs.length, api, loadProjectData, selectedProject]);
 
   async function handleDiscoverProjects() {
-    setBusyMsg('Đang tự động quét các dự án trong thư mục Projects...');
+    setBusyMsg('Đang tự động quét các dự án từ Google Drive Projects/...');
     setBanner(null);
     try {
       const res = await api.discoverProjects();
       setProjects(res.projects);
-      if (res.projects.length > 0 && !selectedId) {
-        setSelectedId(res.projects[0].id);
+      if (res.projects.length > 0 && !selectedProject) {
+        selectProjectBySlug(res.projects[0]);
       }
-      setBanner({ kind: 'ok', text: `Đã đồng bộ ${res.projects.length} dự án từ thư mục Projects.` });
+      setBanner({ kind: 'ok', text: `Đã đồng bộ ${res.projects.length} dự án từ Google Drive.` });
     } catch (err) {
       setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Quét dự án thất bại.' });
     } finally {
       setBusyMsg('');
+    }
+  }
+
+  async function handleRunAllCloud() {
+    if (!selectedProject) return;
+    setBusyMsg(`Đang kích hoạt chạy Cloud toàn bộ đợt mới của ${selectedProject.name}...`);
+    setBanner(null);
+    try {
+      const { triggered_jobs } = await api.runAllShoots(selectedProject.slug || selectedProject.id);
+      await loadProjectData(selectedProject.id, true);
+      setBanner({
+        kind: 'ok',
+        text:
+          triggered_jobs.length > 0
+            ? `Đã kích hoạt chạy Cloud cho ${triggered_jobs.length} đợt chụp mới của ${selectedProject.name}.`
+            : `Tất cả đợt chụp trong ${selectedProject.name} đều đã xử lý xong.`,
+      });
+    } catch (err) {
+      setBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Không chạy được Cloud job.' });
+    } finally {
+      setBusyMsg('');
+    }
+  }
+
+  async function handleConnectBrowserGoogleDrive() {
+    setBanner(null);
+    try {
+      const token = await requestAccessToken(WRITE_SCOPE);
+      setBrowserDriveToken(token);
+      const nextApi = new PillarApiClient(apiBase, pin, undefined, token);
+      const st = await nextApi.driveStatus();
+      setDriveStatus(st);
+      setBanner({
+        kind: 'ok',
+        text: `Đã kết nối Google Drive trực tiếp (${st.email || st.display_name}) — bạn có thể duyệt & chọn dự án ngay.`,
+      });
+    } catch (err) {
+      setBanner({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Không kết nối được Google Drive.',
+      });
+    }
+  }
+
+  async function handleCopySlugLink(slug: string) {
+    const fullUrl = `${window.location.origin}/pillar-sorter/${encodeURIComponent(slug)}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setBanner({ kind: 'ok', text: `Đã copy đường dẫn dự án: ${fullUrl}` });
+    } catch {
+      setBanner({ kind: 'info', text: fullUrl });
     }
   }
 
@@ -388,21 +493,29 @@ export default function PillarSorterApp() {
           <div className={health?.ok ? 'data-badge is-live' : 'data-badge'} role="status">
             <span aria-hidden="true" />
             {health?.ok
-              ? `${health.drive_mode === 'google' ? 'Drive API' : 'Local Drive'} · ${
-                  health.gemini_configured ? health.gemini_model : 'Offline Review'
-                } · Trống ${health.free_gb} GB`
-              : 'Chưa kết nối backend'}
+              ? `Cloud VPS · ${driveStatus?.email || (health.drive_mode === 'google' ? 'Google Drive' : 'Local')} · ${
+                  health.gemini_configured ? health.gemini_model : 'Chưa gắn Gemini Key'
+                }`
+              : 'Chưa kết nối Cloud'}
           </div>
+          <button
+            type="button"
+            className="btn-soft"
+            onClick={() => setDriveOpen(true)}
+            disabled={!health?.ok || pinLocked}
+          >
+            <Cloud size={15} /> Google Drive
+          </button>
           <button
             type="button"
             className="btn-outline"
             onClick={() => void handleScanWatchedNow()}
-            disabled={!health?.ok || Boolean(busyMsg)}
+            disabled={!health?.ok || pinLocked || Boolean(busyMsg)}
           >
             <RefreshCw size={15} /> Quét folder mới
           </button>
           <button type="button" className="btn-outline" onClick={() => setServerOpen(true)}>
-            <Server size={15} /> Máy chủ
+            <Server size={15} /> AI &amp; Server
           </button>
         </div>
       </header>
@@ -504,10 +617,10 @@ export default function PillarSorterApp() {
                 onClick={() => void handleDiscoverProjects()}
                 disabled={Boolean(busyMsg)}
               >
-                <FolderSearch size={15} /> Tự tìm
+                <FolderSearch size={15} /> Tự quét
               </button>
               <button type="button" className="btn-primary" onClick={() => setAddOpen(true)}>
-                <FolderPlus size={15} /> Thêm mới
+                <FolderPlus size={15} /> Chọn Drive
               </button>
             </div>
 
@@ -515,7 +628,7 @@ export default function PillarSorterApp() {
               <div className="empty-state" style={{ padding: '24px 10px' }}>
                 <FolderSearch size={28} />
                 <strong>Chưa có dự án nào</strong>
-                <span>Bấm &ldquo;Tự tìm&rdquo; để quét tự động Nanatsu, Tempura Akimitsu, Mabel…</span>
+                <span>Bấm &ldquo;Chọn Drive&rdquo; để duyệt Google Drive hoặc &ldquo;Tự quét&rdquo;.</span>
               </div>
             ) : (
               <ul className="pillar-project-list">
@@ -528,7 +641,7 @@ export default function PillarSorterApp() {
                       <button
                         type="button"
                         className={active ? 'pillar-project-btn is-active' : 'pillar-project-btn'}
-                        onClick={() => setSelectedId(p.id)}
+                        onClick={() => selectProjectBySlug(p)}
                       >
                         <div className="pillar-project-btn__top">
                           <strong>{p.name}</strong>
@@ -539,7 +652,7 @@ export default function PillarSorterApp() {
                           )}
                         </div>
                         <small>
-                          {total} ảnh đã ghi sổ · {p.auto_commit ? 'Auto' : 'Duyệt giáp ranh'}
+                          /{p.slug || p.id} · {total} ảnh
                         </small>
                       </button>
                     </li>
@@ -564,28 +677,57 @@ export default function PillarSorterApp() {
                 <div className="pillar-hero">
                   <div>
                     <p className="eyebrow">
-                      <Layers size={13} /> {selectedProject.pillar_root_rel}
+                      <Cloud size={13} /> Cloud Runner · {selectedProject.pillar_root_rel}
                     </p>
                     <h1>{selectedProject.name}</h1>
-                    <p>
-                      Nguồn: <code>{selectedProject.source_ref}</code>
-                    </p>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                      <span className="slug-bar">
+                        /pillar-sorter/{selectedProject.slug || selectedProject.id}
+                        <button
+                          type="button"
+                          onClick={() => void handleCopySlugLink(selectedProject.slug || selectedProject.id)}
+                          aria-label="Copy link dự án"
+                          style={{ border: 0, background: 'transparent', padding: 0, display: 'inline-flex', color: 'inherit' }}
+                        >
+                          <Copy size={13} />
+                        </button>
+                      </span>
+                      {selectedProject.pillar_link?.startsWith('https://') ? (
+                        <a
+                          className="btn-outline"
+                          style={{ minHeight: 30, padding: '0 10px', fontSize: '0.76rem' }}
+                          href={selectedProject.pillar_link}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          Mở thư mục Pillar <ExternalLink size={12} />
+                        </a>
+                      ) : null}
+                    </div>
                   </div>
                   <div className="pillar-hero__actions">
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => void handleRunAllCloud()}
+                      disabled={Boolean(busyMsg) || shoots.every((s) => s.new_total === 0)}
+                    >
+                      <Play size={14} /> Chạy Cloud tất cả đợt mới
+                    </button>
                     <button
                       type="button"
                       className="btn-outline"
                       onClick={() => void loadProjectData(selectedProject.id, true)}
                       disabled={Boolean(busyMsg)}
                     >
-                      <RefreshCw size={15} /> Làm mới đợt chụp
+                      <RefreshCw size={15} /> Làm mới
                     </button>
                     <a
                       className="btn-outline"
-                      href={api.csvDownloadUrl(selectedProject.id)}
-                      download="phan-loai-pillar.csv"
+                      href={api.csvDownloadUrl(selectedProject.slug || selectedProject.id)}
+                      download={`phan-loai-pillar-${selectedProject.slug || selectedProject.id}.csv`}
                     >
-                      <Download size={15} /> Tải CSV
+                      <Download size={15} /> CSV
                     </a>
                   </div>
                 </div>
@@ -1034,14 +1176,16 @@ export default function PillarSorterApp() {
                     api={api}
                     onSaved={(updated) => {
                       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-                      setBanner({ kind: 'ok', text: `Đã lưu cấu hình dự án ${updated.name}.` });
+                      selectProjectBySlug(updated);
+                      setBanner({ kind: 'ok', text: `Đã lưu cấu hình dự án ${updated.name} (/${updated.slug}).` });
                     }}
                     onRulesChanged={() => void loadProjectData(selectedProject.id, false)}
                     onDeleted={async () => {
                       await api.deleteProject(selectedProject.id);
                       const next = projects.filter((p) => p.id !== selectedProject.id);
                       setProjects(next);
-                      setSelectedId(next[0]?.id || '');
+                      if (next[0]) selectProjectBySlug(next[0]);
+                      else setSelectedSlug('');
                       setBanner({ kind: 'info', text: `Đã xóa dự án ${selectedProject.name} khỏi danh sách theo dõi.` });
                     }}
                   />
@@ -1052,17 +1196,43 @@ export default function PillarSorterApp() {
         </main>
       )}
 
-      {/* Modal 1: Add Project */}
+      {/* Modal 1: Pick Project from Google Drive -> Slug */}
       <AddProjectDialog
         open={addOpen}
         presets={presets}
         api={api}
+        driveEmail={driveStatus?.email || ''}
         onClose={() => setAddOpen(false)}
         onCreated={(proj) => {
-          setProjects((prev) => [...prev, proj]);
-          setSelectedId(proj.id);
+          setProjects((prev) => [...prev.filter((x) => x.id !== proj.id), proj]);
+          selectProjectBySlug(proj);
           setAddOpen(false);
-          setBanner({ kind: 'ok', text: `Đã thêm dự án ${proj.name}.` });
+          setBanner({ kind: 'ok', text: `Đã kết nối dự án ${proj.name} tại /pillar-sorter/${proj.slug}.` });
+        }}
+      />
+
+      {/* Modal 1b: Google Drive Connection & Account Switcher */}
+      <DriveConnectDialog
+        open={driveOpen}
+        status={driveStatus}
+        isUsingBrowserOAuth={Boolean(browserDriveToken)}
+        onClose={() => setDriveOpen(false)}
+        onRefreshCloud={async () => {
+          const st = await api.reconnectDrive();
+          setDriveStatus(st);
+          setBanner({ kind: 'ok', text: `Đã làm mới kết nối Cloud Drive (${st.email}).` });
+        }}
+        onConnectPersonal={async () => {
+          await handleConnectBrowserGoogleDrive();
+          setDriveOpen(false);
+        }}
+        onUseStudioCloud={async () => {
+          setBrowserDriveToken('');
+          const cloudApi = new PillarApiClient(apiBase, pin);
+          const st = await cloudApi.driveStatus();
+          setDriveStatus(st);
+          setBanner({ kind: 'info', text: `Đã chuyển về Studio Cloud Drive (${st.email}).` });
+          setDriveOpen(false);
         }}
       />
 
@@ -1110,6 +1280,7 @@ function ProjectSettingsPanel({
   onDeleted: () => Promise<void>;
 }) {
   const [presetId, setPresetId] = useState(project.preset_id);
+  const [slug, setSlug] = useState(project.slug || '');
   const [pillars, setPillars] = useState<PillarDef[]>(project.pillars);
   const [pillarRootRef, setPillarRootRef] = useState(project.pillar_root_ref);
   const [autoCommit, setAutoCommit] = useState(project.auto_commit);
@@ -1123,6 +1294,7 @@ function ProjectSettingsPanel({
 
   useEffect(() => {
     setPresetId(project.preset_id);
+    setSlug(project.slug || '');
     setPillars(project.pillars);
     setPillarRootRef(project.pillar_root_ref);
     setAutoCommit(project.auto_commit);
@@ -1142,6 +1314,7 @@ function ProjectSettingsPanel({
     setSaving(true);
     try {
       const { project: updated } = await api.updateProject(project.id, {
+        slug: slugifyProjectName(slug || project.name),
         preset_id: presetId,
         pillars,
         pillar_root_ref: pillarRootRef.trim(),
@@ -1247,9 +1420,23 @@ function ProjectSettingsPanel({
         </fieldset>
 
         <fieldset className="pillar-fieldset">
-          <legend>Đường dẫn đích &amp; Hành vi tự động</legend>
+          <legend>Slug đường dẫn &amp; Hành vi tự động trên Cloud</legend>
           <div className="pillar-field">
-            <label htmlFor="cfg-pillar-root">Thư mục gốc Pillar (path hoặc Drive Folder ID)</label>
+            <label htmlFor="cfg-slug">Đường dẫn riêng (Slug)</label>
+            <div className="slug-input-group">
+              <span className="slug-input-group__prefix">/pillar-sorter/</span>
+              <input
+                id="cfg-slug"
+                type="text"
+                autoCorrect="off"
+                spellCheck={false}
+                value={slug}
+                onChange={(e) => setSlug(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="pillar-field">
+            <label htmlFor="cfg-pillar-root">Google Drive Folder ID (hoặc path) của thư mục Pillar</label>
             <input
               id="cfg-pillar-root"
               type="text"
@@ -1387,12 +1574,14 @@ function AddProjectDialog({
   open,
   presets,
   api,
+  driveEmail,
   onClose,
   onCreated,
 }: {
   open: boolean;
   presets: PillarPreset[];
   api: PillarApiClient;
+  driveEmail: string;
   onClose: () => void;
   onCreated: (proj: PillarProject) => void;
 }) {
@@ -1400,9 +1589,18 @@ function AddProjectDialog({
   const titleId = useId();
   useLightDismissDialog(dlgRef, open, onClose);
 
+  const [step, setStep] = useState<'browse' | 'confirm'>('browse');
+  const [browseData, setBrowseData] = useState<DriveBrowseResult | null>(null);
+  const [browseSearch, setBrowseSearch] = useState('');
+  const [browsing, setBrowsing] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+
   const [name, setName] = useState('');
+  const [slug, setSlug] = useState('');
+  const [rootRef, setRootRef] = useState('');
   const [sourceRef, setSourceRef] = useState('');
   const [pillarRootRef, setPillarRootRef] = useState('');
+  const [pillarRootRel, setPillarRootRel] = useState('Source/Ảnh Pillar');
   const [presetId, setPresetId] = useState('fnb_2_pillar');
   const [autoCommit, setAutoCommit] = useState(false);
   const [alsoAnhGoc, setAlsoAnhGoc] = useState(false);
@@ -1412,11 +1610,56 @@ function AddProjectDialog({
   const nameRef = useRef<HTMLInputElement>(null);
   const srcRef = useRef<HTMLInputElement>(null);
 
+  const loadFolder = useCallback(
+    async (folderId = '') => {
+      setBrowsing(true);
+      setErrors({});
+      try {
+        const res = await api.browseDrive(folderId);
+        setBrowseData(res);
+      } catch (err) {
+        setErrors({ form: err instanceof Error ? err.message : 'Không tải được thư mục Google Drive.' });
+      } finally {
+        setBrowsing(false);
+      }
+    },
+    [api],
+  );
+
+  useEffect(() => {
+    if (open) {
+      setStep('browse');
+      setBrowseSearch('');
+      setErrors({});
+      void loadFolder('');
+    }
+  }, [open, loadFolder]);
+
+  async function handlePickDriveFolder(folderId: string) {
+    setInspecting(true);
+    setErrors({});
+    try {
+      const info = await api.inspectDriveProject(folderId);
+      setName(info.name);
+      setSlug(info.suggested_slug || slugifyProjectName(info.name));
+      setRootRef(info.root_ref);
+      setSourceRef(info.source_ref);
+      setPillarRootRef(info.pillar_root_ref);
+      setPillarRootRel(info.pillar_root_rel);
+      setPresetId(info.suggested_preset);
+      setStep('confirm');
+    } catch (err) {
+      setErrors({ form: err instanceof Error ? err.message : 'Không đọc được cấu trúc dự án này.' });
+    } finally {
+      setInspecting(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const nextErr: { name?: string; sourceRef?: string } = {};
     if (!name.trim()) nextErr.name = 'Vui lòng nhập tên dự án.';
-    if (!sourceRef.trim()) nextErr.sourceRef = 'Vui lòng nhập đường dẫn Source hoặc Google Drive Folder ID.';
+    if (!sourceRef.trim()) nextErr.sourceRef = 'Vui lòng chọn thư mục Source trên Google Drive.';
     if (nextErr.name || nextErr.sourceRef) {
       setErrors(nextErr);
       if (nextErr.name) nameRef.current?.focus();
@@ -1430,8 +1673,11 @@ function AddProjectDialog({
       const preset = presets.find((p) => p.id === presetId);
       const { project } = await api.createProject({
         name: name.trim(),
+        slug: slugifyProjectName(slug || name),
+        root_ref: rootRef.trim() || undefined,
         source_ref: sourceRef.trim(),
         pillar_root_ref: pillarRootRef.trim() || undefined,
+        pillar_root_rel: pillarRootRel.trim() || 'Source/Ảnh Pillar',
         preset_id: presetId,
         default_pillar_key: preset?.default_pillar_key || 'space',
         auto_commit: autoCommit,
@@ -1439,14 +1685,281 @@ function AddProjectDialog({
         watch_enabled: true,
         confidence_threshold: 0.85,
       });
-      setName('');
-      setSourceRef('');
-      setPillarRootRef('');
       onCreated(project);
     } catch (err) {
       setErrors({ form: err instanceof Error ? err.message : 'Tạo dự án thất bại.' });
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  const visibleFolders = useMemo(() => {
+    const q = browseSearch.trim().toLowerCase();
+    const list = browseData?.folders || [];
+    if (!q) return list;
+    return list.filter((f) => f.name.toLowerCase().includes(q));
+  }, [browseData, browseSearch]);
+
+  return (
+    <dialog
+      ref={dlgRef}
+      className="pillar-dialog"
+      aria-labelledby={titleId}
+      {...({ closedby: 'any' } as Record<string, string>)}
+    >
+      <div className="pillar-dialog__head">
+        <div>
+          <h1 id={titleId}>
+            {step === 'browse' ? 'Chọn Project từ Google Drive' : 'Xác nhận Slug & Pillar'}
+          </h1>
+          {driveEmail ? (
+            <div style={{ fontSize: '0.76rem', color: 'var(--muted)', marginTop: 2 }}>
+              Đang duyệt: {driveEmail} · {browseData?.folder_name || 'Projects'}
+            </div>
+          ) : null}
+        </div>
+        <button type="button" className="btn-outline" style={{ minHeight: 34, padding: '0 8px' }} onClick={onClose} aria-label="Đóng">
+          <X size={16} />
+        </button>
+      </div>
+
+      {step === 'browse' ? (
+        <div className="pillar-dialog__body">
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {browseData?.parent_ref ? (
+              <button
+                type="button"
+                className="btn-outline"
+                style={{ minHeight: 38, padding: '0 10px' }}
+                onClick={() => void loadFolder(browseData.parent_ref)}
+              >
+                <ArrowLeft size={14} /> Lên 1 cấp
+              </button>
+            ) : null}
+            <input
+              type="search"
+              autoFocus
+              value={browseSearch}
+              onChange={(e) => setBrowseSearch(e.target.value)}
+              placeholder="Tìm tên dự án trong Google Drive..."
+              autoCorrect="off"
+              spellCheck={false}
+              style={{
+                flex: '1 1 220px',
+                minHeight: 40,
+                padding: '0 12px',
+                border: '1px solid #c9d3e2',
+                borderRadius: 10,
+              }}
+            />
+            <button type="button" className="btn-outline" onClick={() => setStep('confirm')}>
+              Nhập tay
+            </button>
+          </div>
+
+          {errors.form ? (
+            <div className="pillar-field__error" role="alert">
+              {errors.form}
+            </div>
+          ) : null}
+
+          <div className="drive-picker-list" aria-busy={browsing || inspecting}>
+            {browsing ? (
+              <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: '0.84rem' }}>
+                Đang tải danh sách thư mục từ Google Drive...
+              </div>
+            ) : visibleFolders.length === 0 ? (
+              <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)', fontSize: '0.84rem' }}>
+                Không thấy thư mục con nào phù hợp.
+              </div>
+            ) : (
+              visibleFolders.map((f) => (
+                <div className="drive-picker-row" key={f.id}>
+                  <button
+                    type="button"
+                    className="drive-picker-row__name"
+                    onClick={() => void loadFolder(f.id)}
+                    title="Mở thư mục con"
+                  >
+                    <Folder size={16} color="#2556d8" />
+                    <span>{f.name}</span>
+                    <ChevronRight size={14} color="#98a2b3" />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-soft"
+                    style={{ minHeight: 34, padding: '0 11px', fontSize: '0.78rem' }}
+                    disabled={inspecting}
+                    onClick={() => void handlePickDriveFolder(f.id)}
+                  >
+                    {inspecting ? 'Đang đọc...' : 'Chọn dự án'}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="pillar-dialog__foot">
+            <button type="button" className="btn-outline" onClick={onClose}>
+              Đóng
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form className="pillar-dialog__body pillar-form" onSubmit={handleSubmit} noValidate>
+          <div className="pillar-field">
+            <label htmlFor="add-proj-name">
+              Tên dự án <span aria-hidden="true">*</span>
+            </label>
+            <input
+              ref={nameRef}
+              id="add-proj-name"
+              name="name"
+              type="text"
+              required
+              autoFocus
+              value={name}
+              aria-invalid={Boolean(errors.name)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setName(v);
+                setSlug(slugifyProjectName(v));
+                if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
+              }}
+              placeholder="VD: Nanatsu, Tempura Akimitsu..."
+            />
+            {errors.name ? (
+              <span className="pillar-field__error" role="alert">
+                {errors.name}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="pillar-field">
+            <label htmlFor="add-proj-slug">Đường dẫn Slug trên app.hangdoistudio.vn</label>
+            <div className="slug-input-group">
+              <span className="slug-input-group__prefix">/pillar-sorter/</span>
+              <input
+                id="add-proj-slug"
+                name="slug"
+                type="text"
+                autoCorrect="off"
+                spellCheck={false}
+                value={slug}
+                onChange={(e) => setSlug(e.target.value)}
+                placeholder="tempura-akimitsu"
+              />
+            </div>
+          </div>
+
+          <div className="pillar-field">
+            <label htmlFor="add-proj-src">
+              Google Drive Source Folder ID <span aria-hidden="true">*</span>
+            </label>
+            <input
+              ref={srcRef}
+              id="add-proj-src"
+              name="source_ref"
+              type="text"
+              required
+              autoCorrect="off"
+              spellCheck={false}
+              value={sourceRef}
+              aria-invalid={Boolean(errors.sourceRef)}
+              onChange={(e) => setSourceRef(e.target.value)}
+            />
+            <span className="pillar-field__hint">
+              Thư mục Pillar dự kiến: <b>{pillarRootRel}</b>
+            </span>
+          </div>
+
+          <fieldset className="pillar-fieldset">
+            <legend>Chọn bộ Pillar mặc định</legend>
+            <div className="pillar-radio-list">
+              {presets.map((pr) => (
+                <label className="pillar-radio-option" key={pr.id}>
+                  <input
+                    type="radio"
+                    name="add_preset"
+                    value={pr.id}
+                    checked={presetId === pr.id}
+                    onChange={() => setPresetId(pr.id)}
+                  />
+                  <span>
+                    <strong style={{ display: 'block', fontSize: '0.86rem' }}>{pr.label}</strong>
+                    <small style={{ color: 'var(--muted)', fontSize: '0.76rem' }}>{pr.description}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <div>
+            <div className="pillar-check-row">
+              <input id="add-auto" type="checkbox" checked={autoCommit} onChange={(e) => setAutoCommit(e.target.checked)} />
+              <label htmlFor="add-auto">Chạy Cloud tự động copy vào Pillar (không dừng duyệt ảnh giáp ranh)</label>
+            </div>
+            <div className="pillar-check-row">
+              <input id="add-ag" type="checkbox" checked={alsoAnhGoc} onChange={(e) => setAlsoAnhGoc(e.target.checked)} />
+              <label htmlFor="add-ag">Lưu thêm bản Ảnh gốc khi xuất từ RAW-only</label>
+            </div>
+          </div>
+
+          {errors.form ? (
+            <div className="pillar-field__error" role="alert">
+              {errors.form}
+            </div>
+          ) : null}
+
+          <div className="pillar-dialog__foot">
+            <button type="button" className="btn-outline" onClick={() => setStep('browse')}>
+              <ArrowLeft size={14} /> Chọn lại từ Drive
+            </button>
+            <button type="submit" className="btn-primary" disabled={submitting}>
+              <FolderPlus size={15} /> {submitting ? 'Đang lưu...' : 'Tạo & Mở dự án'}
+            </button>
+          </div>
+        </form>
+      )}
+    </dialog>
+  );
+}
+
+function DriveConnectDialog({
+  open,
+  status,
+  isUsingBrowserOAuth,
+  onClose,
+  onRefreshCloud,
+  onConnectPersonal,
+  onUseStudioCloud,
+}: {
+  open: boolean;
+  status: DriveStatus | null;
+  isUsingBrowserOAuth: boolean;
+  onClose: () => void;
+  onRefreshCloud: () => Promise<void>;
+  onConnectPersonal: () => Promise<void>;
+  onUseStudioCloud: () => Promise<void>;
+}) {
+  const dlgRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useLightDismissDialog(dlgRef, open, onClose);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const usedGb = status?.storage_used_bytes ? (status.storage_used_bytes / 1e9).toFixed(1) : '0';
+  const limitGb = status?.storage_limit_bytes ? (status.storage_limit_bytes / 1e9).toFixed(0) : '—';
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setErr('');
+    try {
+      await fn();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Thao tác thất bại.');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1458,135 +1971,55 @@ function AddProjectDialog({
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div className="pillar-dialog__head">
-        <h1 id={titleId}>Thêm dự án theo dõi mới</h1>
+        <h1 id={titleId}>Kết nối Google Drive (Cloud)</h1>
         <button type="button" className="btn-outline" style={{ minHeight: 34, padding: '0 8px' }} onClick={onClose} aria-label="Đóng">
           <X size={16} />
         </button>
       </div>
-
-      <form className="pillar-dialog__body pillar-form" onSubmit={handleSubmit} noValidate>
-        <div className="pillar-field">
-          <label htmlFor="add-proj-name">
-            Tên dự án <span aria-hidden="true">*</span>
-          </label>
-          <input
-            ref={nameRef}
-            id="add-proj-name"
-            name="name"
-            type="text"
-            required
-            autoFocus
-            value={name}
-            aria-invalid={Boolean(errors.name)}
-            aria-describedby={errors.name ? 'add-proj-name-err' : undefined}
-            onChange={(e) => {
-              setName(e.target.value);
-              if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
-            }}
-            onBlur={() => {
-              if (!name.trim()) setErrors((prev) => ({ ...prev, name: 'Vui lòng nhập tên dự án.' }));
-            }}
-            placeholder="VD: Nanatsu, Tempura Akimitsu..."
-          />
-          {errors.name ? (
-            <span id="add-proj-name-err" className="pillar-field__error" role="alert">
-              {errors.name}
+      <div className="pillar-dialog__body">
+        <div className="drive-status-card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <strong>{status?.email || 'Chưa có thông tin tài khoản'}</strong>
+            <span className={status?.connected ? 'pillar-badge pillar-badge--green' : 'pillar-badge pillar-badge--red'}>
+              {status?.connected ? (isUsingBrowserOAuth ? 'OAuth trình duyệt' : 'Cloud VPS 24/7') : 'Mất kết nối'}
             </span>
-          ) : null}
-        </div>
-
-        <div className="pillar-field">
-          <label htmlFor="add-proj-src">
-            Thư mục Source (path trên máy hoặc Drive Folder ID) <span aria-hidden="true">*</span>
-          </label>
-          <input
-            ref={srcRef}
-            id="add-proj-src"
-            name="source_ref"
-            type="text"
-            required
-            autoCorrect="off"
-            spellCheck={false}
-            value={sourceRef}
-            aria-invalid={Boolean(errors.sourceRef)}
-            aria-describedby={errors.sourceRef ? 'add-proj-src-err' : 'add-proj-src-hint'}
-            onChange={(e) => {
-              setSourceRef(e.target.value);
-              if (errors.sourceRef) setErrors((prev) => ({ ...prev, sourceRef: undefined }));
-            }}
-            placeholder="/Users/.../My Drive/Projects/Nanatsu/Source"
-          />
-          <span id="add-proj-src-hint" className="pillar-field__hint">
-            App sẽ tự quét mọi folder ngày chụp bên trong thư mục này.
-          </span>
-          {errors.sourceRef ? (
-            <span id="add-proj-src-err" className="pillar-field__error" role="alert">
-              {errors.sourceRef}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="pillar-field">
-          <label htmlFor="add-proj-pillar">Thư mục Pillar đích (để trống để tự tạo Ảnh Pillar trong Source)</label>
-          <input
-            id="add-proj-pillar"
-            name="pillar_root_ref"
-            type="text"
-            autoCorrect="off"
-            spellCheck={false}
-            value={pillarRootRef}
-            onChange={(e) => setPillarRootRef(e.target.value)}
-            placeholder="VD: /Users/.../Tempura Akimitsu/Pillar"
-          />
-        </div>
-
-        <fieldset className="pillar-fieldset">
-          <legend>Chọn bộ Pillar mặc định</legend>
-          <div className="pillar-radio-list">
-            {presets.map((pr) => (
-              <label className="pillar-radio-option" key={pr.id}>
-                <input
-                  type="radio"
-                  name="add_preset"
-                  value={pr.id}
-                  checked={presetId === pr.id}
-                  onChange={() => setPresetId(pr.id)}
-                />
-                <span>
-                  <strong style={{ display: 'block', fontSize: '0.86rem' }}>{pr.label}</strong>
-                  <small style={{ color: 'var(--muted)', fontSize: '0.76rem' }}>{pr.description}</small>
-                </span>
-              </label>
-            ))}
           </div>
-        </fieldset>
-
-        <div>
-          <div className="pillar-check-row">
-            <input id="add-auto" type="checkbox" checked={autoCommit} onChange={(e) => setAutoCommit(e.target.checked)} />
-            <label htmlFor="add-auto">Tự động copy vào Pillar luôn (không dừng duyệt ảnh giáp ranh)</label>
+          <div style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
+            Thư mục gốc: <b>{status?.root_folder_name || 'Projects'}</b> · Dung lượng Drive: <b>{usedGb} GB</b> /{' '}
+            {limitGb} GB
           </div>
-          <div className="pillar-check-row">
-            <input id="add-ag" type="checkbox" checked={alsoAnhGoc} onChange={(e) => setAlsoAnhGoc(e.target.checked)} />
-            <label htmlFor="add-ag">Lưu thêm bản Ảnh gốc khi xuất từ RAW-only</label>
+          <div style={{ fontSize: '0.78rem', color: 'var(--muted)', lineHeight: 1.45 }}>
+            Mọi tác vụ xuất RAW, ghép Contact Sheet và copy Pillar chạy hoàn toàn trên <b>Cloud VPS</b> — không cần mở
+            máy cá nhân hay tốn ổ cứng local.
           </div>
         </div>
 
-        {errors.form ? (
+        {err ? (
           <div className="pillar-field__error" role="alert">
-            {errors.form}
+            {err}
           </div>
         ) : null}
 
-        <div className="pillar-dialog__foot">
-          <button type="button" className="btn-outline" onClick={onClose}>
-            Hủy
+        <div style={{ display: 'grid', gap: 8 }}>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => void run(onConnectPersonal)}
+          >
+            <Cloud size={15} /> Tự kết nối / Đổi tài khoản Google Drive (OAuth)
           </button>
-          <button type="submit" className="btn-primary" disabled={submitting}>
-            <FolderPlus size={15} /> {submitting ? 'Đang tạo...' : 'Tạo dự án'}
-          </button>
+          {isUsingBrowserOAuth ? (
+            <button type="button" className="btn-soft" disabled={busy} onClick={() => void run(onUseStudioCloud)}>
+              <RefreshCw size={15} /> Quay về Studio Cloud Drive mặc định (24/7)
+            </button>
+          ) : (
+            <button type="button" className="btn-outline" disabled={busy} onClick={() => void run(onRefreshCloud)}>
+              <RefreshCw size={15} /> Kiểm tra &amp; làm mới kết nối Cloud Drive
+            </button>
+          )}
         </div>
-      </form>
+      </div>
     </dialog>
   );
 }

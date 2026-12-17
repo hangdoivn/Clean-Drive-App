@@ -22,6 +22,7 @@ export type ProjectStats = {
 
 export type PillarProject = {
   id: string;
+  slug: string;
   name: string;
   root_ref: string;
   source_ref: string;
@@ -38,6 +39,45 @@ export type PillarProject = {
   updated_at: string;
   stats?: ProjectStats;
   pillar_link?: string;
+  source_link?: string;
+};
+
+export type DriveStatus = {
+  connected: boolean;
+  mode: 'google' | 'browser_oauth' | 'local' | string;
+  email: string;
+  display_name: string;
+  root_folder_ref: string;
+  root_folder_name: string;
+  storage_used_bytes: number;
+  storage_limit_bytes: number;
+};
+
+export type DriveFolderItem = {
+  id: string;
+  name: string;
+  has_source: boolean;
+  has_pillar: boolean;
+  web_link: string;
+};
+
+export type DriveBrowseResult = {
+  folder_ref: string;
+  folder_name: string;
+  parent_ref: string;
+  folders: DriveFolderItem[];
+};
+
+export type DriveProjectInspect = {
+  name: string;
+  suggested_slug: string;
+  root_ref: string;
+  source_ref: string;
+  source_name: string;
+  pillar_root_ref: string;
+  pillar_root_rel: string;
+  suggested_preset: string;
+  existing_pillar_folders: string[];
 };
 
 export type PillarJobStatus =
@@ -186,6 +226,28 @@ export function savePin(pin: string): void {
   }
 }
 
+export function slugifyProjectName(text: string): string {
+  const clean = (text || '')
+    .normalize('NFC')
+    .trim()
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return clean || 'project';
+}
+
+export function parsePillarSlugFromPath(pathname: string): string {
+  const clean = (pathname || '').replace(/\/+$/, '');
+  const prefix = '/pillar-sorter/';
+  if (!clean.startsWith(prefix)) return '';
+  const seg = clean.slice(prefix.length).split('/')[0] || '';
+  return decodeURIComponent(seg).trim();
+}
+
 export function isJobActive(status: PillarJobStatus | undefined): boolean {
   return (
     status === 'queued' ||
@@ -224,11 +286,13 @@ export function jobStatusLabel(status: PillarJobStatus): string {
 export class PillarApiClient {
   readonly baseUrl: string;
   readonly pin: string;
+  readonly driveAccessToken: string;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(baseUrl: string, pin = '', fetchImpl?: typeof fetch) {
+  constructor(baseUrl: string, pin = '', fetchImpl?: typeof fetch, driveAccessToken = '') {
     this.baseUrl = normalizeApiBase(baseUrl);
     this.pin = (pin || '').trim();
+    this.driveAccessToken = (driveAccessToken || '').trim();
     this.fetchImpl = fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
@@ -238,6 +302,7 @@ export class PillarApiClient {
       ...((init?.headers as Record<string, string>) || {}),
     };
     if (this.pin) headers['X-Pillar-Pin'] = this.pin;
+    if (this.driveAccessToken) headers['X-Drive-Access-Token'] = this.driveAccessToken;
     const doFetch = this.fetchImpl;
     const res = await doFetch(`${this.baseUrl}${path}`, {
       ...init,
@@ -260,6 +325,25 @@ export class PillarApiClient {
 
   health(): Promise<ServiceHealth> {
     return this.request<ServiceHealth>('/healthz');
+  }
+
+  driveStatus(): Promise<DriveStatus> {
+    return this.request<DriveStatus>('/api/drive/status');
+  }
+
+  reconnectDrive(): Promise<DriveStatus> {
+    return this.request<DriveStatus>('/api/drive/reconnect', { method: 'POST' });
+  }
+
+  browseDrive(folderId = ''): Promise<DriveBrowseResult> {
+    const qs = folderId ? `?folder_id=${encodeURIComponent(folderId)}` : '';
+    return this.request<DriveBrowseResult>(`/api/drive/browse${qs}`);
+  }
+
+  inspectDriveProject(folderId: string): Promise<DriveProjectInspect> {
+    return this.request<DriveProjectInspect>(
+      `/api/drive/inspect-project?folder_id=${encodeURIComponent(folderId)}`,
+    );
   }
 
   verifyPin(): Promise<{ ok: boolean }> {
@@ -287,6 +371,8 @@ export class PillarApiClient {
 
   createProject(payload: {
     name: string;
+    slug?: string;
+    root_ref?: string;
     source_ref: string;
     pillar_root_ref?: string;
     pillar_root_rel?: string;
@@ -326,6 +412,13 @@ export class PillarApiClient {
       method: 'POST',
       body: JSON.stringify({ shoot_name: shootName, shoot_ref: shootRef }),
     });
+  }
+
+  runAllShoots(projectIdOrSlug: string): Promise<{ triggered_jobs: PillarJob[] }> {
+    return this.request<{ triggered_jobs: PillarJob[] }>(
+      `/api/projects/${encodeURIComponent(projectIdOrSlug)}/run-all`,
+      { method: 'POST' },
+    );
   }
 
   scanWatchedNow(): Promise<{ triggered_jobs: PillarJob[] }> {
