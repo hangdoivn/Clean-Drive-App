@@ -2,12 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   friendlyHttpError,
   isJobActive,
+  isVideoJobActive,
   jobStatusLabel,
   normalizeApiBase,
   parsePillarSlugFromPath,
   PillarApiClient,
+  qualityFlagLabel,
   resolveDefaultApiBase,
+  shotSizeLabel,
   slugifyProjectName,
+  videoJobStatusLabel,
 } from './pillar-api';
 
 describe('pillar-api helpers', () => {
@@ -87,5 +91,21 @@ describe('pillar-api helpers', () => {
     expect(parsePillarSlugFromPath('/pillar-sorter/tempura-akimitsu')).toBe('tempura-akimitsu');
     expect(parsePillarSlugFromPath('/pillar-sorter/nanatsu/')).toBe('nanatsu');
     expect(parsePillarSlugFromPath('/pillar-sorter')).toBe('');
+  });
+
+  it('builds video frame & shot-log URLs and maps Vietnamese video metadata labels', () => {
+    expect(isVideoJobActive('extracting')).toBe(true);
+    expect(isVideoJobActive('done')).toBe(false);
+    expect(videoJobStatusLabel('extracting')).toBe('Đang trích khung hình');
+    expect(shotSizeLabel('close_up')).toBe('Cận cảnh');
+    expect(qualityFlagLabel('scene_change')).toBe('Đổi cảnh giữa clip');
+
+    const api = new PillarApiClient('https://tether.hangdoistudio.vn/pillar-api', '9999');
+    expect(api.videoFrameUrl('vj1', 'vid_1', 'strip.jpg')).toBe(
+      'https://tether.hangdoistudio.vn/pillar-api/api/video/artifacts/vj1/vid_1/strip.jpg?pin=9999',
+    );
+    expect(api.videoShotLogCsvUrl('proj1')).toBe(
+      'https://tether.hangdoistudio.vn/pillar-api/api/projects/proj1/video-shot-log.csv?pin=9999',
+    );
   });
 });

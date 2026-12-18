@@ -25,6 +25,14 @@ export type ProjectStats = {
   display_total?: number;
 };
 
+export type ProjectVideoStats = {
+  total_indexed: number;
+  needs_review: number;
+  moved_count: number;
+  proxy_count: number;
+  by_pillar: Record<string, number>;
+};
+
 export type PillarProject = {
   id: string;
   slug: string;
@@ -43,6 +51,7 @@ export type PillarProject = {
   created_at: string;
   updated_at: string;
   stats?: ProjectStats;
+  video_stats?: ProjectVideoStats;
   pillar_link?: string;
   source_link?: string;
 };
@@ -173,7 +182,91 @@ export type ServiceHealth = {
   gemini_model: string;
   watch_enabled: boolean;
   pin_required?: boolean;
+  ffmpeg_available?: boolean;
   free_gb: number;
+};
+
+export type VideoJobStatus =
+  | 'queued'
+  | 'scanning'
+  | 'extracting'
+  | 'classifying'
+  | 'done'
+  | 'error'
+  | 'cancelled';
+
+export type VideoJob = {
+  id: string;
+  project_id: string;
+  shoot_name: string;
+  shoot_ref: string;
+  status: VideoJobStatus;
+  stage_message: string;
+  total_files: number;
+  done_files: number;
+  tier2_files: number;
+  borderline_count: number;
+  error_count: number;
+  error_message: string;
+  sheets: string[];
+  started_at: string;
+  finished_at: string | null;
+};
+
+export type VideoShootScan = {
+  shoot_name: string;
+  shoot_ref: string;
+  total_clips: number;
+  new_clips: number;
+  indexed_clips: number;
+  xml_sidecar_count: number;
+  total_bytes: number;
+  latest_job: VideoJob | null;
+};
+
+export type VideoItem = {
+  id: string;
+  project_id: string;
+  job_id: string;
+  shoot_name: string;
+  source_ref: string;
+  source_rel: string;
+  filename: string;
+  stem: string;
+  parent_ref: string;
+  xml_sidecar_ref: string;
+  xml_sidecar_name: string;
+  size_bytes: number;
+  width: number;
+  height: number;
+  orientation: 'vertical' | 'horizontal' | 'square' | string;
+  duration_sec: number;
+  fps: number;
+  codec: string;
+  camera_model: string;
+  lens_model: string;
+  color_profile: string;
+  frame_count: number;
+  extraction_tier: number;
+  ai_pillar_key: string;
+  pillar_key: string;
+  confidence: number;
+  shot_size: 'close_up' | 'medium' | 'wide' | 'flycam' | string;
+  camera_motion: 'static' | 'pan' | 'push_in' | 'orbit' | 'handheld' | 'shaky' | string;
+  quality_flag: 'good' | 'short' | 'blurry_shaky' | 'scene_change' | string;
+  summary_vi: string;
+  reason: string;
+  needs_review: boolean;
+  reviewed_by_human: boolean;
+  output_mode: 'catalog' | 'proxy' | 'moved' | string;
+  dest_ref: string;
+  dest_name: string;
+  proxy_ref: string;
+  status: string;
+  error_message: string;
+  drive_link?: string;
+  created_at: string;
+  updated_at: string;
 };
 
 const STORAGE_KEY = 'hangdoi.pillar_sorter.api_base';
@@ -285,6 +378,59 @@ export function jobStatusLabel(status: PillarJobStatus): string {
       return 'Đã dừng';
     default:
       return status;
+  }
+}
+
+export function isVideoJobActive(status: VideoJobStatus | undefined): boolean {
+  return status === 'queued' || status === 'scanning' || status === 'extracting' || status === 'classifying';
+}
+
+export function videoJobStatusLabel(status: VideoJobStatus): string {
+  switch (status) {
+    case 'queued':
+      return 'Đang chờ lượt';
+    case 'scanning':
+      return 'Đang đọc danh sách clip';
+    case 'extracting':
+      return 'Đang trích khung hình';
+    case 'classifying':
+      return 'AI đang phân loại video';
+    case 'done':
+      return 'Đã lập chỉ mục';
+    case 'error':
+      return 'Gặp lỗi';
+    case 'cancelled':
+      return 'Đã dừng';
+    default:
+      return status;
+  }
+}
+
+export function shotSizeLabel(size: string): string {
+  switch (size) {
+    case 'close_up':
+      return 'Cận cảnh';
+    case 'medium':
+      return 'Trung cảnh';
+    case 'wide':
+      return 'Toàn cảnh';
+    case 'flycam':
+      return 'Flycam';
+    default:
+      return size || '';
+  }
+}
+
+export function qualityFlagLabel(flag: string): string {
+  switch (flag) {
+    case 'short':
+      return 'Ngắn (<2s)';
+    case 'blurry_shaky':
+      return 'Mờ / Rung';
+    case 'scene_change':
+      return 'Đổi cảnh giữa clip';
+    default:
+      return '';
   }
 }
 
@@ -564,5 +710,126 @@ export class PillarApiClient {
 
   csvDownloadUrl(projectId: string): string {
     return `${this.baseUrl}/api/projects/${encodeURIComponent(projectId)}/ledger.csv${this.pinQuery()}`;
+  }
+
+  // ------------------------------ Video Pillar APIs ------------------------------
+
+  scanVideoShoots(projectId: string): Promise<{ shoots: VideoShootScan[] }> {
+    return this.request<{ shoots: VideoShootScan[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/video-shoots`,
+    );
+  }
+
+  runVideoShoot(
+    projectId: string,
+    shootName: string,
+    shootRef: string,
+    extractFilmstripAll = false,
+  ): Promise<{ job: VideoJob }> {
+    return this.request<{ job: VideoJob }>(
+      `/api/projects/${encodeURIComponent(projectId)}/video/run-shoot`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          shoot_name: shootName,
+          shoot_ref: shootRef,
+          extract_filmstrip_all: extractFilmstripAll,
+        }),
+      },
+    );
+  }
+
+  listVideoJobs(projectId: string): Promise<{ jobs: VideoJob[] }> {
+    return this.request<{ jobs: VideoJob[] }>(`/api/video/jobs?project_id=${encodeURIComponent(projectId)}`);
+  }
+
+  cancelVideoJob(jobId: string): Promise<{ cancelled: boolean }> {
+    return this.request<{ cancelled: boolean }>(`/api/video/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+    });
+  }
+
+  discardVideoJob(jobId: string): Promise<{ deleted: boolean }> {
+    return this.request<{ deleted: boolean }>(`/api/video/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  listVideoItems(params: {
+    project_id?: string;
+    job_id?: string;
+    status?: string;
+    pillar_key?: string;
+    shoot_name?: string;
+    orientation?: string;
+    shot_size?: string;
+    quality_flag?: string;
+    only_review?: boolean;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ items: VideoItem[]; total: number; limit: number; offset: number }> {
+    const qs = new URLSearchParams();
+    if (params.project_id) qs.set('project_id', params.project_id);
+    if (params.job_id) qs.set('job_id', params.job_id);
+    if (params.status) qs.set('status', params.status);
+    if (params.pillar_key) qs.set('pillar_key', params.pillar_key);
+    if (params.shoot_name) qs.set('shoot_name', params.shoot_name);
+    if (params.orientation) qs.set('orientation', params.orientation);
+    if (params.shot_size) qs.set('shot_size', params.shot_size);
+    if (params.quality_flag) qs.set('quality_flag', params.quality_flag);
+    if (params.only_review) qs.set('only_review', 'true');
+    if (params.search) qs.set('search', params.search);
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (typeof params.offset === 'number' && params.offset > 0) qs.set('offset', String(params.offset));
+    return this.request<{ items: VideoItem[]; total: number; limit: number; offset: number }>(
+      `/api/video/items?${qs.toString()}`,
+    );
+  }
+
+  overrideVideoItem(itemId: string, pillarKey: string, learnRuleText = ''): Promise<{ item: VideoItem }> {
+    return this.request<{ item: VideoItem }>(`/api/video/items/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pillar_key: pillarKey, learn_rule_text: learnRuleText }),
+    });
+  }
+
+  batchOverrideVideoItems(
+    itemIds: string[],
+    pillarKey: string,
+    learnRuleText = '',
+  ): Promise<{ items: VideoItem[]; count: number }> {
+    return this.request<{ items: VideoItem[]; count: number }>('/api/video/items/batch-override', {
+      method: 'POST',
+      body: JSON.stringify({ item_ids: itemIds, pillar_key: pillarKey, learn_rule_text: learnRuleText }),
+    });
+  }
+
+  extractVideoFilmstrip(itemId: string): Promise<{ item: VideoItem }> {
+    return this.request<{ item: VideoItem }>(
+      `/api/video/items/${encodeURIComponent(itemId)}/extract-filmstrip`,
+      { method: 'POST' },
+    );
+  }
+
+  moveVideoShootToPillar(
+    projectId: string,
+    shootName: string,
+  ): Promise<{ moved: number; moved_xml: number; errors: number; video_pillar_link: string }> {
+    return this.request<{ moved: number; moved_xml: number; errors: number; video_pillar_link: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/video/move-shoot`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ shoot_name: shootName }),
+      },
+    );
+  }
+
+  videoFrameUrl(jobId: string, itemId: string, filename: 'f0.jpg' | 'f1.jpg' | 'f2.jpg' | 'f3.jpg' | 'strip.jpg' = 'f0.jpg'): string {
+    return `${this.baseUrl}/api/video/artifacts/${encodeURIComponent(jobId)}/${encodeURIComponent(itemId)}/${filename}${this.pinQuery()}`;
+  }
+
+  videoShotLogCsvUrl(projectId: string): string {
+    return `${this.baseUrl}/api/projects/${encodeURIComponent(projectId)}/video-shot-log.csv${this.pinQuery()}`;
   }
 }
