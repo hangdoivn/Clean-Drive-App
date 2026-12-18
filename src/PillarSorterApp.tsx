@@ -12,6 +12,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Film,
   Folder,
   FolderKanban,
   FolderOpen,
@@ -55,9 +56,11 @@ import type {
   ShootScan,
 } from './lib/pillar-api';
 import { requestAccessToken, WRITE_SCOPE } from './lib/google-auth';
+import { PillarVideoWorkspace } from './PillarVideoWorkspace';
 import './pillar-sorter.css';
 
 type TabKey = 'shoots' | 'review' | 'ledger' | 'settings';
+type MediaMode = 'photo' | 'video';
 
 type ConfirmState = {
   title: string;
@@ -211,6 +214,7 @@ export default function PillarSorterApp() {
   const [presets, setPresets] = useState<PillarPreset[]>([]);
   const [projects, setProjects] = useState<PillarProject[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
+  const [mediaMode, setMediaMode] = useState<MediaMode>('photo');
   const [activeTab, setActiveTab] = useState<TabKey>('shoots');
   const [loadingProject, setLoadingProject] = useState<boolean>(false);
 
@@ -256,10 +260,11 @@ export default function PillarSorterApp() {
 
   // Update browser tab title cleanly
   useEffect(() => {
+    const modeTitle = mediaMode === 'video' ? 'Kho Video' : 'Phân loại ảnh';
     document.title = activeProject
-      ? `${activeProject.name} · Phân loại ảnh — Hang Đôi Apps`
-      : 'Phân loại ảnh (Pillar) — Hang Đôi Apps';
-  }, [activeProject]);
+      ? `${activeProject.name} · ${modeTitle} — Hang Đôi Apps`
+      : 'Phân loại ảnh & Video (Pillar) — Hang Đôi Apps';
+  }, [activeProject, mediaMode]);
 
   // Keep browser URL synced with /pillar-sorter/:slug
   const syncUrlToProject = useCallback((project: PillarProject | null) => {
@@ -910,7 +915,7 @@ export default function PillarSorterApp() {
             <span className="pillar-brand__mark" aria-hidden="true">
               <FolderKanban size={16} />
             </span>
-            <span className="pillar-brand__name">Phân loại ảnh</span>
+            <span className="pillar-brand__name">Pillar Studio</span>
           </div>
         </div>
 
@@ -1078,7 +1083,10 @@ export default function PillarSorterApp() {
                         )}
                       </div>
                       <div className="project-item__meta">
-                        <span>{totalSaved.toLocaleString('vi-VN')} ảnh đã xếp</span>
+                        <span>{totalSaved.toLocaleString('vi-VN')} ảnh</span>
+                        {(p.video_stats?.total_indexed ?? 0) > 0 ? (
+                          <span>{p.video_stats!.total_indexed.toLocaleString('vi-VN')} clip</span>
+                        ) : null}
                       </div>
                     </button>
                   );
@@ -1140,14 +1148,43 @@ export default function PillarSorterApp() {
               </section>
             ) : (
               <>
-                {/* Project Header + Clean Pillar Counts */}
+                {/* Project Header + Media Switcher (Ảnh | Video) */}
                 <section className="project-header">
                   <div className="project-header__top">
                     <div className="project-header__title-wrap">
-                      <h1 className="project-header__title">{activeProject.name}</h1>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                        <h1 className="project-header__title">{activeProject.name}</h1>
+                        <div className="media-mode-switch" role="group" aria-label="Chọn loại tài nguyên Ảnh hoặc Video">
+                          <button
+                            type="button"
+                            className={`media-mode-btn ${mediaMode === 'photo' ? 'is-active' : ''}`}
+                            aria-pressed={mediaMode === 'photo'}
+                            onClick={() => setMediaMode('photo')}
+                          >
+                            <ImageIcon size={14} aria-hidden="true" />
+                            <span>Ảnh</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`media-mode-btn ${mediaMode === 'video' ? 'is-active' : ''}`}
+                            aria-pressed={mediaMode === 'video'}
+                            onClick={() => setMediaMode('video')}
+                          >
+                            <Film size={14} aria-hidden="true" />
+                            <span>Video</span>
+                            {(activeProject.video_stats?.total_indexed ?? 0) > 0 ? (
+                              <span className="media-mode-count">{activeProject.video_stats!.total_indexed}</span>
+                            ) : null}
+                          </button>
+                        </div>
+                      </div>
                       <div className="project-header__meta">
-                        <span>Thư mục đích: {activeProject.pillar_root_rel}</span>
-                        {activeProject.pillar_link ? (
+                        <span>
+                          {mediaMode === 'video'
+                            ? 'Kho video nguồn trong Source · Giữ nguyên 4K gốc trên Drive'
+                            : `Thư mục đích: ${activeProject.pillar_root_rel}`}
+                        </span>
+                        {activeProject.pillar_link && mediaMode === 'photo' ? (
                           <a
                             className="project-header__link"
                             href={activeProject.pillar_link}
@@ -1155,6 +1192,15 @@ export default function PillarSorterApp() {
                             rel="noreferrer"
                           >
                             Mở trên Drive <ExternalLink size={13} />
+                          </a>
+                        ) : activeProject.source_link && mediaMode === 'video' ? (
+                          <a
+                            className="project-header__link"
+                            href={activeProject.source_link}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Mở Source trên Drive <ExternalLink size={13} />
                           </a>
                         ) : null}
                         <button
@@ -1169,77 +1215,106 @@ export default function PillarSorterApp() {
                       </div>
                     </div>
 
-                    <div className="project-header__actions">
-                      {pendingReviewTotal > 0 && activeTab !== 'review' ? (
-                        <>
+                    {mediaMode === 'photo' ? (
+                      <div className="project-header__actions">
+                        {pendingReviewTotal > 0 && activeTab !== 'review' ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              onClick={() => setActiveTab('review')}
+                            >
+                              <Layers size={15} /> Kiểm tra ảnh ({pendingReviewTotal})
+                            </button>
+                            {totalNewImages > 0 ? (
+                              <button
+                                type="button"
+                                className="btn-outline"
+                                onClick={handleRunAllShoots}
+                                disabled={!!busyMsg || hasActiveJob}
+                              >
+                                <Play size={14} /> Phân loại đợt mới ({totalNewImages})
+                              </button>
+                            ) : null}
+                          </>
+                        ) : totalNewImages > 0 ? (
                           <button
                             type="button"
                             className="btn-primary"
-                            onClick={() => setActiveTab('review')}
+                            onClick={handleRunAllShoots}
+                            disabled={!!busyMsg || hasActiveJob}
                           >
-                            <Layers size={15} /> Kiểm tra ảnh ({pendingReviewTotal})
+                            <Play size={15} /> Phân loại đợt mới ({totalNewImages} ảnh)
                           </button>
-                          {totalNewImages > 0 ? (
-                            <button
-                              type="button"
-                              className="btn-outline"
-                              onClick={handleRunAllShoots}
-                              disabled={!!busyMsg || hasActiveJob}
-                            >
-                              <Play size={14} /> Phân loại đợt mới ({totalNewImages})
-                            </button>
-                          ) : null}
-                        </>
-                      ) : totalNewImages > 0 ? (
+                        ) : null}
+
                         <button
                           type="button"
-                          className="btn-primary"
-                          onClick={handleRunAllShoots}
-                          disabled={!!busyMsg || hasActiveJob}
+                          className="btn-outline"
+                          onClick={() => void handleRefreshProject()}
+                          disabled={!!busyMsg}
                         >
-                          <Play size={15} /> Phân loại đợt mới ({totalNewImages} ảnh)
+                          <RefreshCw size={15} /> Cập nhật
                         </button>
-                      ) : null}
+                      </div>
+                    ) : null}
+                  </div>
 
+                  {mediaMode === 'photo' ? (
+                    <div className="pillar-metrics">
+                      {activeProject.pillars.map((pl) => (
+                        <div className="pillar-metric" key={pl.key}>
+                          <span className="pillar-metric__label" title={pl.name}>
+                            <span
+                              className="pillar-metric__dot"
+                              style={{ background: pl.color || '#1d4ed8' }}
+                              aria-hidden="true"
+                            />
+                            {pl.name}
+                          </span>
+                          <span className="pillar-metric__value">
+                            {getDisplayByPillar(activeProject, pl.key).toLocaleString('vi-VN')} ảnh
+                          </span>
+                        </div>
+                      ))}
                       <button
                         type="button"
-                        className="btn-outline"
-                        onClick={() => void handleRefreshProject()}
-                        disabled={!!busyMsg}
+                        className={`pillar-metric ${pendingReviewTotal > 0 ? 'pillar-metric--review' : ''}`}
+                        onClick={() => setActiveTab('review')}
                       >
-                        <RefreshCw size={15} /> Cập nhật
+                        <span className="pillar-metric__label">Chờ kiểm tra trước khi lưu</span>
+                        <span className="pillar-metric__value">
+                          {pendingReviewTotal.toLocaleString('vi-VN')} ảnh
+                        </span>
                       </button>
                     </div>
-                  </div>
-
-                  <div className="pillar-metrics">
-                    {activeProject.pillars.map((pl) => (
-                      <div className="pillar-metric" key={pl.key}>
-                        <span className="pillar-metric__label" title={pl.name}>
-                          <span
-                            className="pillar-metric__dot"
-                            style={{ background: pl.color || '#1d4ed8' }}
-                            aria-hidden="true"
-                          />
-                          {pl.name}
-                        </span>
-                        <span className="pillar-metric__value">
-                          {getDisplayByPillar(activeProject, pl.key).toLocaleString('vi-VN')} ảnh
-                        </span>
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      className={`pillar-metric ${pendingReviewTotal > 0 ? 'pillar-metric--review' : ''}`}
-                      onClick={() => setActiveTab('review')}
-                    >
-                      <span className="pillar-metric__label">Chờ kiểm tra trước khi lưu</span>
-                      <span className="pillar-metric__value">
-                        {pendingReviewTotal.toLocaleString('vi-VN')} ảnh
-                      </span>
-                    </button>
-                  </div>
+                  ) : null}
                 </section>
+
+                {mediaMode === 'video' ? (
+                  <PillarVideoWorkspace
+                    project={activeProject}
+                    api={api}
+                    health={health}
+                    busyMsg={busyMsg}
+                    onSetBusy={setBusyMsg}
+                    onBanner={setBanner}
+                    onRequestConfirm={setConfirmState}
+                    onProjectsRefresh={async () => {
+                      const pj = await api.listProjects();
+                      setProjects(pj.projects);
+                    }}
+                    onRulesChanged={async () => {
+                      const rl = await api.listFeedbackRules(activeProject.id);
+                      setRules(rl.rules);
+                    }}
+                    onOpenSettings={() => {
+                      setMediaMode('photo');
+                      setActiveTab('settings');
+                    }}
+                  />
+                ) : (
+                  <>
 
                 {/* Active Processing Job Progress */}
                 {activeJobs.map((job) => {
@@ -2009,6 +2084,8 @@ export default function PillarSorterApp() {
                     onRulesChanged={setRules}
                   />
                 ) : null}
+                  </>
+                )}
               </>
             )}
           </main>

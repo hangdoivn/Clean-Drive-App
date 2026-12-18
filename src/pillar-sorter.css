@@ -2058,6 +2058,203 @@ button.pillar-metric:hover {
   color: #71717a;
 }
 
+/* ==================== Media Mode Switch (Ảnh | Video) ==================== */
+
+.media-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--ps-surface-subtle);
+  border: 1px solid var(--ps-line);
+}
+
+.media-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--ps-muted);
+  font-size: 0.81rem;
+  font-weight: 600;
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.media-mode-btn:hover {
+  color: var(--ps-ink);
+}
+
+.media-mode-btn.is-active {
+  background: var(--ps-surface);
+  color: var(--ps-ink);
+  box-shadow: var(--ps-shadow-sm);
+}
+
+.media-mode-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ps-surface-subtle);
+  color: var(--ps-muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== Video Darkroom Enhancements ==================== */
+
+.video-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.video-search-box {
+  flex: 1 1 280px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--dr-line);
+  background: var(--dr-surface);
+  color: var(--dr-muted);
+}
+
+.video-search-box:focus-within {
+  border-color: #60a5fa;
+  color: var(--dr-ink);
+}
+
+.video-search-box input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--dr-ink);
+  font-size: 0.84rem;
+}
+
+.video-search-box input::placeholder {
+  color: #71717a;
+}
+
+.video-scrub-bars {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 34px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12px, 1fr));
+  gap: 4px;
+  pointer-events: none;
+}
+
+.video-scrub-bars__seg {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  transition: background 120ms ease;
+}
+
+.video-scrub-bars__seg.is-active {
+  background: #ffffff;
+}
+
+.video-card__badges-bottom {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.video-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(12, 14, 18, 0.84);
+  color: #f4f4f5;
+  font-size: 0.7rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.video-chip--accent {
+  background: rgba(29, 78, 216, 0.88);
+}
+
+.video-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.video-drive-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--dr-muted);
+  border: 1px solid var(--dr-line);
+  background: var(--dr-surface-2);
+  flex: 0 0 auto;
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.video-drive-link:hover {
+  color: #ffffff;
+  border-color: #71717a;
+}
+
+.video-card__tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.73rem;
+  color: var(--dr-muted);
+}
+
+.video-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--dr-surface-2);
+  border: 1px solid var(--dr-line);
+  color: #d4d4d8;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.video-tag--warn {
+  background: rgba(180, 83, 9, 0.22);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+.video-tag--ok {
+  background: rgba(5, 150, 105, 0.22);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
 /* ==================== Responsive ==================== */
 
 @media (max-width: 1040px) {
